@@ -10,6 +10,7 @@ El modelo no se dibujó a mano. Se generó casi por completo de forma automátic
 
 - **Edificios, calles y canchas:** OpenStreetMap.
 - **Piso y techos:** una foto satelital.
+- **Suelo en 3D:** los cajones, camellones, andadores y áreas verdes se reconocen en esa misma foto y se construyen como geometría. Hay autos en el 60 % de los cajones.
 - **Árboles:** un mapa global de altura de árboles.
 - **Materiales:** texturas libres.
 - **Armado:** un pipeline en Python y Blender junta todo y exporta los modelos que usa el visor web.
@@ -23,17 +24,18 @@ Todo el proceso se hizo con **Claude Code**, el asistente de programación de An
 1. [Cómo se usa](#cómo-se-usa)
 2. [Cómo se hizo](#cómo-se-hizo)
 3. [Fuentes de datos](#fuentes-de-datos)
-4. [El pipeline, paso por paso](#el-pipeline-paso-por-paso)
-5. [El visor web](#el-visor-web)
-6. [Problemas que hubo que resolver](#problemas-que-hubo-que-resolver)
-7. [Estructura del repositorio](#estructura-del-repositorio)
-8. [Verlo en tu computadora](#verlo-en-tu-computadora)
-9. [Regenerar el modelo](#regenerar-el-modelo)
-10. [Ajustar edificios](#ajustar-edificios)
-11. [Despliegue](#despliegue)
-12. [Límites conocidos](#límites-conocidos)
-13. [Cómo mejorarlo](#cómo-mejorarlo)
-14. [Créditos y licencias](#créditos-y-licencias)
+4. [El suelo en 3D](#el-suelo-en-3d)
+5. [El pipeline, paso por paso](#el-pipeline-paso-por-paso)
+6. [El visor web](#el-visor-web)
+7. [Problemas que hubo que resolver](#problemas-que-hubo-que-resolver)
+8. [Estructura del repositorio](#estructura-del-repositorio)
+9. [Verlo en tu computadora](#verlo-en-tu-computadora)
+10. [Regenerar el modelo](#regenerar-el-modelo)
+11. [Ajustar el modelo](#ajustar-el-modelo)
+12. [Despliegue](#despliegue)
+13. [Límites conocidos](#límites-conocidos)
+14. [Cómo mejorarlo](#cómo-mejorarlo)
+15. [Créditos y licencias](#créditos-y-licencias)
 
 ---
 
@@ -50,7 +52,7 @@ Todo el proceso se hizo con **Claude Code**, el asistente de programación de An
 | **Teletransporte** | Clic en el minimapa | Toca el minimapa |
 | **Cambiar de vista** | Tecla `V` | Botones del panel |
 
-Los edificios, la reja, los troncos y los postes tienen colisión: no se pueden atravesar. Si tocas una fachada, caminas hasta quedar frente a ella.
+Los edificios, la reja, los troncos, los postes y los autos estacionados tienen colisión: no se pueden atravesar. Si tocas una fachada, caminas hasta quedar frente a ella.
 
 <p>
   <img src="docs/caminar.jpg" alt="Caminando entre los edificios A" width="64%">
@@ -74,10 +76,10 @@ El objetivo era probar qué tan lejos se llega **sin modelar a mano**: un campus
   - **Navegador integrado de Claude:** abrió el visor en un servidor local y probó:
     - escritorio y celular (375×812) con toques simulados;
     - el joystick, tocar para caminar y el doble toque;
-    - la consola de errores y los cuadros por segundo.
+    - la consola de errores, los cuadros por segundo y los triángulos por cuadro.
   - **Claude Artifacts:** publicó una primera vista previa privada del visor. Ahí se encontraron las reglas de seguridad (CSP) que obligaron a cargar los modelos de otra forma (ver [Problemas](#problemas-que-hubo-que-resolver)).
   - **Affinity** estaba disponible para editar imágenes, pero no hizo falta: todas las texturas se generaron por código.
-- **Python 3** con `numpy`, `shapely`, `rasterio` y `pillow` para datos y texturas.
+- **Python 3** con `numpy`, `shapely`, `rasterio` y `pillow` para datos y texturas, y `opencv` para leer los estacionamientos en la foto satelital.
 - **Blender 5.0** para la geometría y la exportación a glTF.
 - **three.js 0.180** para el visor web.
 - **Coolify** (Docker + Traefik) y **Cloudflare DNS** para producción.
@@ -88,7 +90,8 @@ El objetivo era probar qué tan lejos se llega **sin modelar a mano**: un campus
 2. **Pipeline reproducible.** Cada paso es un script independiente que lee lo que dejó el anterior (ver [el pipeline](#el-pipeline-paso-por-paso)). Si cambia OpenStreetMap o se ajusta un parámetro, se vuelve a correr y sale un modelo nuevo.
 3. **Fachadas procedurales.** No hay fotos de fachada para cada edificio, así que se tomó el estilo común del campus visto en fotos públicas (concreto gris estriado, franjas horizontales de ventanas, jardineras azules con borde amarillo) y se generó a partir de la huella de cada edificio. El estilo se aplica de forma uniforme, piso por piso y lado por lado.
 4. **Iteración visual.** Cada cambio se revisó con capturas en Blender y en el navegador, desde arriba y a nivel de piso, y se corrigió hasta que se viera bien en ambos casos.
-5. **Despliegue.** Primero como vista previa privada y luego en producción, en un contenedor nginx detrás de Traefik.
+5. **Suelo construido.** En una segunda vuelta, el piso dejó de ser solo una foto pegada en un plano. Lo que se reconoce en la foto se construye en 3D: cajones con sus rayas, camellones, autos, andadores elevados y pasto. Ver [El suelo en 3D](#el-suelo-en-3d).
+6. **Despliegue.** Primero como vista previa privada y luego en producción, en un contenedor nginx detrás de Traefik.
 
 ---
 
@@ -108,6 +111,29 @@ El objetivo era probar qué tan lejos se llega **sin modelar a mano**: un campus
 - 22 accesos en la reja.
 - 27 etiquetas.
 - 2,634 árboles, 1,622 de ellos dentro del campus.
+- 2 estacionamientos con 1,106 cajones, 13 camellones y 664 autos.
+- 18,140 m² de andadores elevados y unas 25 hectáreas de pasto 3D.
+
+---
+
+## El suelo en 3D
+
+En la primera versión el piso era la foto satelital teñida sobre un plano. Se veían las rayas de los cajones y los autos estacionados, pero planos y borrosos, y de cerca se notaba. Ahora lo que se reconoce en la foto se construye:
+
+| En la foto | En el modelo | De dónde sale |
+|---|---|---|
+| Rayas de los cajones | 1,304 rayas pintadas que forman 1,106 cajones | Detectadas en la foto ([paso 3b](#03b_parkingpy-cajones-camellones-y-autos)) |
+| Camellones entre filas | 13 camellones de 15 cm con guarnición amarilla | Detectados en la foto (paso 3b) |
+| Autos estacionados | 664 autos de 3 modelos y 10 colores, en el 60 % de los cajones | Colocados al azar en los cajones detectados (paso 3b) |
+| Andadores y plazas | 18,140 m² elevados 12 cm, con guarnición de concreto | OpenStreetMap ([paso 3c](#03c_groundpy-andadores-y-mapa-de-detalle)) |
+| Áreas verdes | Pasto 3D en unas 25 ha, verde o seco según la foto | Mapa de densidad sacado de la foto (paso 3c) |
+| Asfalto de los estacionamientos | Asfalto limpio, sin las rayas ni los autos de la foto | Máscara de los estacionamientos (paso 3c) |
+
+![Suelo en 3D: estacionamiento, pasto, andador y vista aérea](docs/suelo3d.jpg)
+
+**Por qué los autos no se detectan uno por uno.** Con 28 cm por píxel, un auto ocupa unos 16 × 6 píxeles, y uno blanco se confunde con una guarnición o con el piso claro. Los cajones, en cambio, siguen un patrón regular que sí se puede encontrar. Así que se detectan los cajones y el 60 % se llena al azar, con semilla fija para que el resultado no cambie entre corridas. Los cajones con un árbol encima se dejan vacíos.
+
+![Detección: foto satelital contra cajones, camellones y autos](docs/deteccion_cajones.jpg)
 
 ---
 
@@ -166,6 +192,42 @@ Convierte el JSON crudo en `data/campus.json`, con geometría limpia y lista par
 - **Filtro:** se quitan los puntos que caen dentro de un edificio.
 - **Sale:** `data/trees.json`, con filas `[x, y, altura, radio, especie]`: 2,634 árboles.
 
+### `03b_parking.py`: cajones, camellones y autos
+
+Lee los estacionamientos en la foto satelital con OpenCV y arma `data/parking.json`.
+
+- **Estacionamientos:** los polígonos `amenity=parking` de superficie dentro del campus con más de 400 m². Son dos: el de profesores y el de alumnos.
+- **El problema:** a 28 cm por píxel, una raya pintada mide un píxel de ancho. Sola no se puede trazar, pero las rayas son regulares: paralelas, de unos 5 m de largo y separadas unos 2.4 m. El método busca ese patrón:
+  1. **Girar.** Cada estacionamiento se gira para que sus filas queden horizontales. La dirección sale de los pasillos de OpenStreetMap (`service=parking_aisle`) o, si no hay, del lado largo del polígono.
+  2. **Muestrear.** La foto se lee al doble de resolución (14 cm por píxel), en el canal de luminosidad L de CIELAB.
+  3. **Enderezar.** Hay cajones en diagonal, así que la imagen se inclina (*shear*) de −60° a 60° cada 3°, hasta que las rayas quedan verticales.
+  4. **Filtro de crestas.** Para cada inclinación se calcula el promedio de una franja vertical de 3 m menos el de las franjas vecinas a ±0.4 m. Solo se conservan los máximos locales que pasan de un umbral, y una apertura morfológica vertical de 1.6 m borra lo que no es una línea larga.
+  5. **Filas.** En bloques de 30 m se escoge la inclinación que deja más crestas en pie. Las filas de cajones son las bandas donde se acumulan. Una banda más honda que un cajón se corta en su punto más débil, que es el camellón o la raya de fondo compartida. Cada fila puede corregir la inclinación del bloque si otra le queda claramente mejor.
+  6. **Divisiones.** Los picos a lo largo de cada fila son las rayas. Si falta una, tapada por un árbol, un auto o una sombra, se repone donde el espaciado dice que debería estar, hasta 3 cajones seguidos. Una fila con menos de 4 rayas en 30 m, o con rayas a distancias al azar, se descarta.
+  7. **Orientación.** El lado oscuro de la fila es el pasillo: de ahí sale hacia dónde mira cada cajón.
+  8. **Repetidos.** Los bloques se traslapan y pueden encontrar el mismo cajón dos veces. Un `STRtree` quita los que se encimen y conserva el que tiene más rayas de apoyo.
+- **Camellones:** donde dos filas se tocan de espaldas, se mide en la foto la franja clara (beige) que queda entre ellas. Los pedazos se unen y se vuelven franjas rectas de 1 a 2.6 m de ancho.
+- **Autos:**
+  - 3 modelos: sedán 45 %, hatchback 30 % y camioneta 25 %.
+  - 10 colores con pesos parecidos a los de un estacionamiento real: blanco, plata, gris y negro suman el 73 %.
+  - El 80 % se estaciona de frente. Cada auto lleva un pequeño desvío de posición y de ángulo para que no se vean alineados a la perfección.
+  - Ocupación (`OCCUPANCY`) del 60 % y semilla fija (`SEED`).
+- **Sale:** `data/parking.json`, con estacionamientos, camellones, rayas, cajones y autos. Con `--debug` también dibuja el resultado sobre la foto.
+- **Resultado:** 1,106 cajones (mediana de 2.43 × 5.46 m), 1,304 rayas, 13 camellones y 664 autos.
+
+### `03c_ground.py`: andadores y mapa de detalle
+
+- **Andadores elevados:**
+  - Son todas las superficies pavimentadas de OpenStreetMap dentro del campus (andadores con su ancho, plazas, concreto), menos edificios, calles, estacionamientos y canchas.
+  - Se simplifican a 10 cm y se descartan las piezas de menos de 4 m².
+  - Resultado: 18,140 m² en 6 piezas.
+- **Camellones:** cada franja del paso 3b se vuelve un polígono con su ancho.
+- **Sale `data/ground3d.json`**, que el paso 5 extruye.
+- **Sale `textures/ground_detail.png`** (0.7 m por píxel, 1600 × 1200), un mapa con tres canales:
+  - **R, estacionamiento** (sin los camellones): ahí el visor cambia la foto por asfalto limpio.
+  - **G, densidad del pasto.** Sale del exceso de verde de la foto (`g − max(r, b)`), con un mínimo de 0.38 para que también haya pasto seco. Se apaga en la tierra clara, como las veredas que abre la gente al cortar camino, y solo existe en suelo sin pavimentar.
+  - **B, verdor:** 0 es paja seca y 1 es pasto verde.
+
 ### `04_textures.py`: texturas
 
 - **De [Poly Haven](https://polyhaven.com/) (CC0), por su API:**
@@ -180,7 +242,7 @@ Convierte el JSON crudo en `data/campus.json`, con geometría limpia y lista par
 
 ### `05_blender_build.py`: construir la escena en Blender (por MCP)
 
-Corre dentro de Blender y arma colecciones `Campus`, `Context`, `Fence` y `Assets`.
+Corre dentro de Blender y arma colecciones `Campus`, `Context`, `Fence`, `Ground` y `Assets`.
 
 - **Fachadas procedurales.** Cada lado de cada edificio se recorre piso por piso:
   - Antepecho a 0.9 m, cerramiento a 2.7 m y márgenes en las esquinas de `min(1.6 m, 14% del lado)`.
@@ -191,22 +253,31 @@ Corre dentro de Blender y arma colecciones `Campus`, `Context`, `Fence` y `Asset
 - **Techos:** se triangulan con `tessellate_polygon`, que respeta patios interiores, y se texturizan con la propia foto satelital. Así se ven los domos, tinacos y manchas reales.
 - **Casas:** cajas con muros de color y techo de la foto.
 - **Reja:** planos con la textura de barrotes, siguiendo los tramos del paso 1.
+- **Suelo construido** (colección `Ground`), a partir de `ground3d.json` y `parking.json`:
+  - `Andadores`: losas de 12 cm de alto con guarnición de concreto. La cara de arriba lleva UV de la foto satelital, y en el visor usa el mismo shader que el piso: el andador sube sin cambiar de color.
+  - `Camellones`: 15 cm de alto, con guarnición amarilla.
+  - `Lineas_cajones`: las rayas, de 12 cm de ancho, a 1.2 cm sobre el piso.
 - **Árboles:** tres modelos unitarios para instanciar.
   - Tronco de 7 segmentos.
   - Copa hecha de unas 40 tarjetas de follaje cruzadas, más dos tarjetas horizontales arriba para que se vea llena desde el aire.
   - Las **normales de la copa apuntan hacia afuera** desde su centro (custom split normals), para que se ilumine como volumen y no como planos sueltos.
 - **Poste de luz:** un modelo sencillo para instanciar a lo largo de los andadores.
+- **Autos:** sedán, hatchback y camioneta, de 184 triángulos cada uno y a tamaño real.
+  - La carrocería y la cabina se extruyen desde su perfil lateral, con cofre, cajuela y la caída del medallón.
+  - Llevan vidrios, cuatro ruedas, faros y calaveras.
+  - Cada parte tiene su material, para que el visor pinte solo la carrocería.
 
 ### `06_blender_export.py`: exportar a glTF
 
-- **`models/city.glb`:** edificios, casas y reja. El material del techo usa la foto satelital de 4 MB, pero el visor ya la carga para el piso, así que durante la exportación se cambia por una imagen de 4 × 4 px y el visor la reasigna al cargar.
-- **`models/assets.glb`:** los tres árboles y el poste, en el origen y con tamaño unitario.
+- **`models/city.glb`:** edificios, casas, reja y el suelo construido. Los techos y la cara de arriba de los andadores usan la foto satelital de 4 MB, pero el visor ya la carga para el piso. Por eso, durante la exportación, todos los materiales con esa foto se cambian por una imagen de 4 × 4 px y el visor la reasigna al cargar.
+- **`models/assets.glb`:** los tres árboles y el poste (en el origen y con tamaño unitario) y los tres autos (a tamaño real).
 - **Escena de trabajo:** se guarda en `blender/fes_aragon.blend`.
 
 ### `07_viewer_data.py`: datos ligeros para el visor
 
-- **`data/viewer.json`:** huellas y alturas (para colisiones), reja, andadores (para los postes) y etiquetas.
+- **`data/viewer.json`:** huellas y alturas (para colisiones), reja, andadores (para los postes), etiquetas y autos (`[x, y, rumbo, modelo, color]`).
 - **Brillo de cada textura de piso:** el shader lo usa para mantener los colores de la foto satelital y agregar el detalle de la textura.
+- **Tono del asfalto de los estacionamientos:** la mediana de los píxeles oscuros de la foto dentro de ellos. Con ese tono el visor pinta el asfalto limpio.
 - **Minimapa:** `textures/satellite_small.jpg`.
 - **Modelos en JSON:** convierte los `.glb` a glTF en JSON (`models/city.json` y `models/assets.json`), con el binario incrustado en base64. Así se pueden servir en hosts que no aceptan `.glb`.
 
@@ -214,13 +285,13 @@ Corre dentro de Blender y arma colecciones `Campus`, `Context`, `Fence` y `Asset
 
 ## El visor web
 
-Son dos archivos: [`index.html`](index.html) (interfaz) y [`app.js`](app.js) (≈800 líneas). No hay paso de compilación: three.js se carga desde jsDelivr con un *import map*.
+Son dos archivos: [`index.html`](index.html) (interfaz) y [`app.js`](app.js) (≈930 líneas). No hay paso de compilación: three.js se carga desde jsDelivr con un *import map*.
 
 ### Carga
 
 - **Un solo `Promise.all`** baja datos, texturas y modelos, con una barra de progreso.
 - **Modelos:** se leen como JSON y se **reconstruye el GLB en memoria** para entregárselo a `GLTFLoader.parseAsync`.
-- **Peso total:** unos 9 MB (≈7.7 MB con gzip).
+- **Peso total:** unos 11 MB (≈9 MB con gzip). El mapa de detalle del suelo agrega 1.2 MB.
 
 ### Piso
 
@@ -230,6 +301,8 @@ Es un solo plano con un shader propio (`onBeforeCompile` sobre `MeshStandardMate
 - **Tiñe** cada textura con el color de la foto satelital en ese punto, con el brillo comprimido. Así se conserva el aspecto real (pasto seco, manchas, caminos de tierra) sin las sombras de árboles horneadas en la foto, que chocaban con las sombras en tiempo real.
 - Decide entre pasto y tierra según el exceso de verde de la foto.
 - **Se desvanece** a la foto satelital pura entre 90 y 380 m de la cámara: de lejos se ve la foto, de cerca la textura.
+- **Coordenadas del mundo.** Las coordenadas de textura se calculan a partir de la posición en el mundo, no de la malla. Así el piso y la cara de arriba de los andadores leen la foto y las máscaras en el mismo punto, sin costuras.
+- **Estacionamientos limpios.** Donde `ground_detail` marca estacionamiento, la foto se cambia por asfalto con el tono medido en el paso 7, porque las rayas y los autos ya son geometría. La foto solo se conserva donde es beige (tierra, parches), para que los autos blancos de la foto no dejen manchas bajo los autos 3D.
 
 ### Árboles y postes
 
@@ -237,6 +310,24 @@ Es un solo plano con un shader propio (`onBeforeCompile` sobre `MeshStandardMate
 - **Variación:** cada árbol toma su altura y radio de copa de los datos, con una rotación y un tono aleatorios pero estables.
 - **Troncos:** se escalan aparte para que no engorden con la copa.
 - **Postes:** uno cada 26 m a lo largo de los andadores del campus, alternando lados y sin duplicados cercanos.
+
+### Autos y rayas
+
+- **Autos:** un `InstancedMesh` por modelo y por parte: 15 draw calls para los 664 autos. El color de cada auto se asigna a la carrocería con `setColorAt`. La pintura lleva algo de metal y el vidrio refleja el cielo.
+- **Rayas:** usan `polygonOffset` para no parpadear contra el piso (*z-fighting*) y no proyectan sombra.
+
+### Pasto 3D
+
+- **Matas:** cada mata son 7 hojas, 21 triángulos. Una sola malla instanciada dibuja todas en un draw call.
+- **Cuadrícula que sigue a la cámara:**
+  - Las matas forman una cuadrícula fija en el mundo, cada 0.42 m en escritorio y cada 0.55 m en celular. La cuadrícula se desplaza con la cámara, pero cada mata sale de su celda, así que no cambia de lugar al caminar.
+  - Cubre 26 m alrededor en escritorio (unas 12 mil matas) y 16 m en celular (unas 2,700), y se desvanece en el borde.
+- **Todo en el *vertex shader*:**
+  - Cada mata lee `ground_detail.png` en su posición (densidad y verdor) y la foto (brillo).
+  - Con eso decide si existe, cuánto mide (de 10 a 34 cm) y su color, de paja seca a verde.
+  - Las que no deben existir se reducen a un punto, en alto y en ancho, para que no queden hojas aplastadas en calles y estacionamientos.
+  - Un balanceo leve de viento, que crece hacia la punta.
+- **Solo al caminar.** Desde arriba no aporta: la foto ya muestra el pasto.
 
 ### Luz y sombras
 
@@ -250,7 +341,7 @@ Es un solo plano con un shader propio (`onBeforeCompile` sobre `MeshStandardMate
 - **Caminar:**
   - La cámara está a 1.65 m de altura, con un leve vaivén al andar.
   - Velocidad: 3.4 m/s caminando y 8.5 m/s corriendo.
-- **Colisiones:** una cuadrícula espacial con los polígonos de los edificios, los segmentos de la reja, los troncos y los postes. Al chocar, te deslizas a lo largo del obstáculo en lugar de quedarte trabado.
+- **Colisiones:** una cuadrícula espacial con los polígonos de los edificios, los segmentos de la reja, los troncos, los postes y un rectángulo por auto, un poco más grande que el auto. Al chocar, te deslizas a lo largo del obstáculo en lugar de quedarte trabado.
 - **Ir a un punto:**
   - Un rayo encuentra el suelo bajo el dedo o el cursor; si cae en una fachada, el destino queda 1.2 m delante de ella.
   - El caminante gira hacia el destino y avanza hasta llegar, con un anillo dorado marcando el punto.
@@ -270,11 +361,15 @@ Es un solo plano con un shader propio (`onBeforeCompile` sobre `MeshStandardMate
 
 | Métrica | Valor |
 |---|---|
-| Triángulos por cuadro | ≈280 mil |
-| Draw calls | ≈210 |
-| Cuadros por segundo en una laptop | 120 |
+| Triángulos por cuadro, caminando | ≈1.05 millones (≈250 mil son pasto) |
+| Triángulos por cuadro, desde el aire | ≈810 mil |
+| Draw calls | ≈225 caminando, ≈470 desde el aire |
+| Tiempo por cuadro en una Mac con Apple M5 | 2 a 3 ms (la pantalla limita a 120 cuadros por segundo) |
+| Pasto en celular | ≈56 mil triángulos |
 | Pixel ratio en celular | máximo 1.5 |
 | Mapa de sombras en celular | 1024 px |
+
+Los triángulos y draw calls se contaron interceptando las llamadas de WebGL durante un cuadro, e incluyen el pase de sombras. Los árboles (2,634 copas y troncos) siguen siendo la mayor parte.
 
 Para depurar desde la consola del navegador:
 - `fesView(x, y, rumbo°, inclinación°)`: te pone a caminar en un punto.
@@ -293,6 +388,12 @@ Para depurar desde la consola del navegador:
 - **Hosts que no sirven `.glb`.** **Solución:** se convirtió el modelo a glTF JSON con el binario en base64.
 - **Política de seguridad (CSP) estricta.** Cargar el binario como `data:` URI y las texturas con `fetch(blob:)` puede estar bloqueado por `connect-src`. **Solución:** el visor reconstruye el GLB en memoria y obliga a `GLTFLoader` a usar `TextureLoader` (`<img src="blob:">`), que sí está permitido. Se probó con una CSP equivalente.
 - **Subdominio con guion bajo.** `fes_aragon` no es un nombre de host válido y no obtiene certificado. **Solución:** se usa `fes-aragon`.
+- **Rayas de un píxel.** La detección de líneas con Hough daba cientos de segmentos falsos: bordes de autos, sombras y juntas del pavimento. Sumar todas las inclinaciones a la vez fundía las filas en manchas de 170 × 85 m. **Solución:** el filtro de crestas, con la inclinación elegida por bloque de 30 m y luego por fila (ver [paso 3b](#03b_parkingpy-cajones-camellones-y-autos)).
+- **Autos imposibles de detectar.** A 28 cm por píxel no se distingue un auto blanco de una guarnición. **Solución:** detectar los cajones, que sí siguen un patrón, y llenarlos al 60 %.
+- **Camellones que desaparecían.** Al partir cada banda en filas, el camellón quedaba dentro de una de ellas y solo aparecían 4. **Solución:** medir directamente la franja clara que queda entre dos filas de espaldas. Así salen 13.
+- **Manchas en el asfalto limpio.** Los autos blancos de la foto se seguían viendo debajo de los autos 3D. **Solución:** dentro de los estacionamientos, la foto solo se conserva donde es beige.
+- **Hojas de pasto negras.** Con `DoubleSide`, three.js invierte la normal en la cara de atrás, y la mitad de las hojas quedaba a contraluz. **Solución:** `#undef DOUBLE_SIDED` en el *fragment shader* del pasto, para que las dos caras se iluminen igual.
+- **Pasto aplastado en calles y estacionamientos.** Al principio solo se ponía en cero la altura de las matas que no debían existir, y quedaban hojas planas en el piso. **Solución:** reducir también el ancho a cero.
 
 ---
 
@@ -306,13 +407,15 @@ fes-aragon-3d/
 │   ├── osm_raw.json        descarga cruda de OpenStreetMap (paso 0)
 │   ├── campus.json         geometría interpretada (paso 1)
 │   ├── trees.json          árboles detectados (paso 3)
+│   ├── parking.json        cajones, rayas, camellones y autos (paso 3b)
+│   ├── ground3d.json       andadores y camellones a extruir (paso 3c)
 │   └── viewer.json         datos ligeros para el visor (paso 7)
 ├── models/
-│   ├── city.glb / .json    edificios, casas y reja
-│   └── assets.glb / .json  árboles y poste para instanciar
-├── textures/               foto satelital, máscaras y texturas
+│   ├── city.glb / .json    edificios, casas, reja y suelo construido
+│   └── assets.glb / .json  árboles, poste y autos para instanciar
+├── textures/               foto satelital, máscaras, mapa de detalle del suelo y texturas
 ├── blender/fes_aragon.blend  escena de trabajo
-├── pipeline/               pasos 00 a 07 y common.py
+├── pipeline/               pasos 00 a 07 (con 03b y 03c) y common.py
 ├── deploy/nginx.conf       servidor de producción
 ├── Dockerfile              imagen de producción (solo los archivos del visor)
 └── docs/                   capturas
@@ -354,8 +457,12 @@ python 00_osm_download.py
 python 01_osm.py
 python 02_imagery.py
 python 03_trees.py
+python 03b_parking.py
+python 03c_ground.py
 python 04_textures.py
 ```
+
+`requirements.txt` ya incluye `opencv-python-headless`, que usa el paso 3b.
 
 **2. Geometría (dentro de Blender; probado con la versión 5.0).** Abre la consola de Python de Blender o la pestaña *Scripting* y ejecuta:
 
@@ -375,7 +482,9 @@ python 07_viewer_data.py
 
 ---
 
-## Ajustar edificios
+## Ajustar el modelo
+
+### Edificios
 
 En [`pipeline/01_osm.py`](pipeline/01_osm.py), el diccionario `OVERRIDES` cambia, por nombre de edificio:
 
@@ -384,9 +493,24 @@ En [`pipeline/01_osm.py`](pipeline/01_osm.py), el diccionario `OVERRIDES` cambia
 - el tipo de ventanas: `bands` (franjas), `clerestory` (ventanas altas) o `none`;
 - el color: `grey` o `tan`.
 
-Después vuelve a correr los pasos 1, 2, 5, 6 y 7.
+Después vuelve a correr los pasos 1, 2, 3b, 3c, 5, 6 y 7.
 
 Si mejoras los datos directamente en OpenStreetMap (por ejemplo, agregando `building:levels` a un edificio), todos ganan. Luego basta con volver a correr el pipeline desde el paso 0.
+
+### Suelo
+
+| Qué | Dónde | Después |
+|---|---|---|
+| Ocupación de los estacionamientos (hoy 0.60) y semilla | `OCCUPANCY` y `SEED` en `03b_parking.py` | Pasos 3b, 5, 6 y 7 |
+| Modelos y colores de los autos, con su frecuencia | `MODELS` y `COLOURS` en `03b_parking.py` | Pasos 3b, 5, 6 y 7 |
+| Forma de cada modelo de auto | llamadas a `car(...)` en `05_blender_build.py` | Pasos 5, 6 y 7 |
+| Altura de andadores y camellones | `WALK_H` e `ISLAND_H` en `05_blender_build.py` | Pasos 5, 6 y 7 |
+| Dónde crece el pasto y qué tan verde | `green`, `bare` y `density` en `03c_ground.py` | Paso 3c |
+| Separación y radio del pasto | `S` y `RAD` en `app.js` | Nada: recarga la página |
+
+Para revisar la detección de cajones, `python 03b_parking.py --debug` dibuja cajones, camellones y autos sobre la foto en `data/parking_debug_*.jpg`.
+
+Si un estacionamiento falta o está mal dibujado, corrígelo en OpenStreetMap (`amenity=parking`, y de ser posible sus pasillos con `service=parking_aisle`) y vuelve a correr desde el paso 0.
 
 ---
 
@@ -413,6 +537,10 @@ Producción corre en un VPS con **Coolify**, que levanta el contenedor y lo publ
 - **Estructuras faltantes:** unas 10 a 15 pequeñas (carpas, invernaderos, anexos) no están en OpenStreetMap. Solo se ven en la foto del piso.
 - **Especies de árbol:** son aproximadas. La posición y la altura sí vienen del mapa del dosel.
 - **Interiores:** no hay; los edificios son volúmenes cerrados.
+- **Cajones:** la detección no es perfecta. Algunos cajones en diagonal salieron rectos, quedan huecos donde las rayas están borradas o en sombra, y algunos camellones se encontraron solo en parte.
+- **Autos:** no son los de la foto. Ocupan al azar el 60 % de los cajones.
+- **Andadores:** siguen a OpenStreetMap. Las veredas que no están mapeadas siguen siendo solo foto.
+- **Pasto:** solo aparece al caminar y en unos 26 m alrededor (16 m en celular).
 - **Imagen satelital:** es de **Esri World Imagery** y está sujeta a sus términos de uso. Para un uso comercial o una redistribución amplia, conviene revisarlos o cambiar la imagen por una ortofoto propia (de dron, por ejemplo). El pipeline solo necesita una imagen georreferenciada del mismo recuadro.
 
 ---
@@ -527,18 +655,17 @@ Volar sobre la UNAM requiere autorización de la facultad y cumplir la regulaci�
   - Un recorrido anotando las especies de los árboles grandes, o las observaciones de [iNaturalist](https://www.inaturalist.org/) en la zona, puede alimentar una lista de excepciones por coordenada en `03_trees.py`.
   - Las jacarandas florecen en marzo: con una ortofoto de primavera se pueden detectar sus copas moradas automáticamente.
 - **Mejores modelos.** Más tarjetas por copa, con ramas visibles, y niveles de detalle: modelo completo de cerca e *impostores* (una imagen orientada a la cámara) a lo lejos.
-- **Arbustos, setos y pasto.**
-  - OpenStreetMap tiene `natural=scrub` y `barrier=hedge` para arbustos y setos.
-  - Para el pasto, matas instanciadas solo cerca de la cámara.
+- **Arbustos y setos.** OpenStreetMap tiene `natural=scrub` y `barrier=hedge`. Se pueden instanciar igual que el pasto, con matas más grandes.
+- **Pasto a más distancia.** Un segundo anillo de matas más espaciadas y sin viento, de 26 a 60 m, solo en escritorio.
 
 ### Mobiliario y detalle urbano
 
-- **Desde OpenStreetMap:** `amenity=bench` (bancas), `amenity=waste_basket` (botes), `highway=street_lamp` (luminarias reales en lugar de las estimadas), `amenity=bicycle_parking` y `amenity=parking`.
+- **Desde OpenStreetMap:** `amenity=bench` (bancas), `amenity=waste_basket` (botes), `highway=street_lamp` (luminarias reales en lugar de las estimadas) y `amenity=bicycle_parking`.
   - El paso 1 puede extraer esos puntos.
   - El visor los instancia igual que hoy los postes, con modelos CC0 de Poly Haven, Kenney o Quaternius.
 - **Si no están mapeados**, se agregan en OpenStreetMap con el editor iD. Mejora el mapa para todos, y el modelo los toma en la siguiente corrida.
-- **Geometría que falta:** guarniciones, escalones, rampas, las cubiertas de los andadores, porterías y tableros en las canchas, y sus líneas pintadas (se pueden trazar desde la ortofoto).
-- **Autos** estacionados al azar dentro de las áreas `amenity=parking`.
+- **Geometría que falta:** escalones, rampas, las cubiertas de los andadores, guarniciones de las calles, porterías y tableros en las canchas, y sus líneas pintadas. Las líneas se pueden trazar desde la ortofoto con el mismo filtro de crestas del paso 3b.
+- **Autos reales.** Con una ortofoto de 5 cm por píxel, un detector entrenado en imágenes aéreas (por ejemplo YOLO con el conjunto DOTA) puede ubicar cada auto con su color, en lugar de llenar los cajones al azar.
 
 ### Capturas 3D de lugares emblemáticos
 
@@ -564,7 +691,7 @@ Volar sobre la UNAM requiere autorización de la facultad y cumplir la regulaci�
 ## Créditos y licencias
 
 - **Código** (pipeline, visor y despliegue): licencia MIT, ver [`LICENSE`](LICENSE).
-- **Datos del mapa:** © colaboradores de [OpenStreetMap](https://www.openstreetmap.org/copyright), bajo la [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). Los archivos de datos derivados (`data/osm_raw.json`, `data/campus.json` y `data/viewer.json`) se distribuyen bajo esa misma licencia.
+- **Datos del mapa:** © colaboradores de [OpenStreetMap](https://www.openstreetmap.org/copyright), bajo la [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). Los archivos de datos derivados (`data/osm_raw.json`, `data/campus.json`, `data/parking.json`, `data/ground3d.json` y `data/viewer.json`) se distribuyen bajo esa misma licencia.
 - **Imagen satelital:** Esri World Imagery (fuentes: Esri, Maxar, Earthstar Geographics y la comunidad de usuarios de SIG), bajo los términos de uso de Esri.
 - **Árboles:** Meta y World Resources Institute, *High Resolution Canopy Height Maps*, bajo [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Texturas de piso, muro y corteza:** [Poly Haven](https://polyhaven.com/), bajo CC0.

@@ -1,6 +1,7 @@
 """Slim data for the web viewer: data/viewer.json, a minimap image and the
 average brightness of each ground texture (the shader uses it to keep the
-satellite colours while adding close-up grain)."""
+satellite colours while adding close-up grain), plus the parked cars and the
+brightness of bare parking asphalt in the photo."""
 import json
 
 import numpy as np
@@ -20,12 +21,26 @@ def lin_lum(path):
 stats = {k: round(lin_lum(TEX / f"ground_{k}_diff.jpg"), 4) for k in ("asphalt", "paving", "grass", "concrete", "dirt")}
 stats["satellite"] = round(lin_lum(TEX / "satellite.jpg"), 4)
 
+# typical brightness of the lot asphalt in the photo (dark pixels inside the lots only)
+sat_small = Image.open(TEX / "satellite.jpg").convert("RGB")
+detail = Image.open(TEX / "ground_detail.png")
+sat_small = sat_small.resize(detail.size, Image.BOX)
+a = np.asarray(sat_small).astype(np.float32) / 255.0
+a = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+lum = a @ np.array([0.2126, 0.7152, 0.0722])
+lot = np.asarray(detail)[..., 0] > 200
+stats["lot"] = round(float(np.median(lum[lot & (lum < 0.2)])), 4)
+
 buildings = [dict(n=b["name"], s=1 if b["style"] == "campus" else 0, h=b["height"],
                   o=b["outer"], k=b["holes"]) for b in d["buildings"]]
 paths = [dict(w=r["width"], p=r["pts"]) for r in d["roads"] if r["on_campus"] and r["mat"] == "paving"]
 
+pk = json.load(open(DATA / "parking.json"))
+MODEL_INDEX = {"sedan": 0, "hatch": 1, "suv": 2}
+cars = [[c["x"], c["y"], c["h"], MODEL_INDEX[c["m"]], int(c["c"][1:], 16)] for c in pk["cars"]]
+
 out = dict(bounds=d["bounds"], campus=d["campus"], buildings=buildings, fence=d["fence"],
-           paths=paths, labels=d["labels"], groundLum=stats)
+           paths=paths, labels=d["labels"], groundLum=stats, cars=cars)
 json.dump(out, open(DATA / "viewer.json", "w"), separators=(",", ":"))
 
 # glTF as plain JSON with the binary chunk embedded, for hosts that do not serve .glb files
@@ -53,4 +68,5 @@ for name in ("city", "assets"):
 
 sat = Image.open(TEX / "satellite.jpg")
 sat.resize((640, 480), Image.LANCZOS).save(TEX / "satellite_small.jpg", quality=82)
-print("viewer.json", round((DATA / "viewer.json").stat().st_size / 1e3), "KB | ground luminance", stats)
+print("viewer.json", round((DATA / "viewer.json").stat().st_size / 1e3), "KB | cars", len(cars),
+      "| ground luminance", stats)

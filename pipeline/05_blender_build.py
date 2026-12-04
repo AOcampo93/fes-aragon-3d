@@ -1,9 +1,10 @@
 """Build the campus in Blender from data/campus.json and export the web models.
 
 Run inside Blender:  exec(open('<project>/pipeline/05_blender_build.py').read())
-Creates collections Campus, Context, Fence, Assets, Preview and exports
-models/city.glb (buildings, fence, planters) and models/assets.glb
-(three tree species and a lamp post, all unit sized for instancing).
+Creates collections Campus, Context, Fence, Ground, Assets, Preview; 06_blender_export.py
+writes models/city.glb (buildings, fence, raised walkways, parking islands and paint)
+and models/assets.glb (three tree species and a lamp post, unit sized for instancing,
+plus three car models at real size).
 """
 import json
 import math
@@ -38,8 +39,8 @@ def collection(name):
     return c
 
 
-C_CAMPUS, C_CONTEXT, C_FENCE, C_ASSETS, C_PREVIEW = (collection(n) for n in
-                                                     ("Campus", "Context", "Fence", "Assets", "Preview"))
+C_CAMPUS, C_CONTEXT, C_FENCE, C_GROUND, C_ASSETS, C_PREVIEW = (
+    collection(n) for n in ("Campus", "Context", "Fence", "Ground", "Assets", "Preview"))
 
 
 # ------------------------------------------------------------------ materials
@@ -86,6 +87,12 @@ M = dict(
     planter=material("planter", "planter.jpg", rough=0.6),
     soil=material("planter_soil", color=(0.16, 0.12, 0.09), rough=1.0),
     fence=material("fence_bars", "fence_bars.png", rough=0.5, alpha=True),
+    # raised ground: the viewer gives its top the same shader as the flat ground
+    raised=material("ground_raised", "satellite.jpg", rough=0.95, nonrepeat=True),
+    curb=material("curb", "concrete_smooth.jpg", color=(0.75, 0.74, 0.71), rough=0.8),
+    island=material("island_top", "concrete_smooth.jpg", rough=0.85),
+    curb_yellow=material("curb_yellow", color=(0.86, 0.64, 0.12), rough=0.6),
+    paint=material("lot_paint", color=(0.86, 0.85, 0.80), rough=0.7),
 )
 HOUSE_COLORS = [(0.80, 0.74, 0.62), (0.70, 0.46, 0.36), (0.55, 0.55, 0.53), (0.86, 0.78, 0.46),
                 (0.62, 0.72, 0.80), (0.84, 0.62, 0.56), (0.90, 0.88, 0.82), (0.52, 0.58, 0.46)]
@@ -370,15 +377,142 @@ def lamp():
     return B.obj("lamp", C_ASSETS)
 
 
+
+
+# ------------------------------------------------------------------ built ground (data/ground3d.json, data/parking.json)
+WALK_H, ISLAND_H = 0.12, 0.15
+
+
+def extrude(B, rings, h, top_mat, side_mat, top_uv):
+    """Flat slab from polygon rings (outer counter-clockwise first, then holes): top + side walls."""
+    roof_verts = [[Vector((x, y, h)) for x, y in r] for r in rings]
+    flat = [v for r in roof_verts for v in r]
+    for tri in tessellate_polygon(roof_verts):
+        pts = [flat[i] for i in tri]
+        B.face(pts, [top_uv(p.x, p.y) for p in pts], top_mat, want=(0, 0, 1))
+    for ri, r in enumerate(rings):
+        s = 0.0
+        sign = 1 if ri == 0 else -1  # outer ring faces out, holes face in
+        area = sum(r[i][0] * r[(i + 1) % len(r)][1] - r[(i + 1) % len(r)][0] * r[i][1] for i in range(len(r)))
+        if area < 0:
+            sign = -sign
+        for i in range(len(r)):
+            p0, p1 = r[i], r[(i + 1) % len(r)]
+            L = math.dist(p0, p1)
+            if L < 0.02:
+                continue
+            n = ((p1[1] - p0[1]) / L * sign, -(p1[0] - p0[0]) / L * sign)
+            B.face([(*p0, 0), (*p1, 0), (*p1, h), (*p0, h)],
+                   [(s / 2, 0), ((s + L) / 2, 0), ((s + L) / 2, h / 2), (s / 2, h / 2)], side_mat, want=(*n, 0))
+            s += L
+
+
+def built_ground():
+    g3 = json.load(open(os.path.join(ROOT, "data", "ground3d.json")))
+    pk = json.load(open(os.path.join(ROOT, "data", "parking.json")))
+    B = Builder([M["raised"], M["curb"]])
+    for rings in g3["walk"]:
+        extrude(B, rings, WALK_H, M["raised"], M["curb"], sat_uv)
+    walk = B.obj("Andadores", C_GROUND)
+    B = Builder([M["island"], M["curb_yellow"]])
+    for rings in g3["islands"]:
+        extrude(B, rings, ISLAND_H, M["island"], M["curb_yellow"], lambda x, y: (x / 2, y / 2))
+    isl = B.obj("Camellones", C_GROUND)
+    B = Builder([M["paint"]])
+    for x0, y0, x1, y1 in pk["lines"]:
+        L = math.hypot(x1 - x0, y1 - y0)
+        if L < 0.5:
+            continue
+        nx, ny = -(y1 - y0) / L * 0.06, (x1 - x0) / L * 0.06
+        B.face([(x0 - nx, y0 - ny, 0.012), (x1 - nx, y1 - ny, 0.012), (x1 + nx, y1 + ny, 0.012), (x0 + nx, y0 + ny, 0.012)],
+               [(0, 0), (1, 0), (1, 1), (0, 1)], M["paint"], want=(0, 0, 1))
+    paint = B.obj("Lineas_cajones", C_GROUND)
+    return walk, isl, paint
+
+
+# ------------------------------------------------------------------ cars (real size, front towards +X)
+M_CAR = dict(
+    paint=material("car_paint", color=(0.92, 0.92, 0.92), rough=0.35),
+    glass=material("car_glass", color=(0.05, 0.07, 0.09), rough=0.08),
+    trim=material("car_trim", color=(0.03, 0.03, 0.03), rough=0.75),
+    light=material("car_light", color=(0.95, 0.95, 0.9), rough=0.2),
+    tail=material("car_tail", color=(0.6, 0.03, 0.02), rough=0.3),
+)
+
+
+def prism(B, profile, y0, y1, side_mat, edge_mats):
+    """Side profile [(x, z)] counter-clockwise, extruded from y0 to y1. edge_mats[i]
+    is the material of the band from profile[i] to profile[i+1]."""
+    for y, want in ((y0, (0, -1, 0)), (y1, (0, 1, 0))):
+        verts = [[Vector((x, y, z)) for x, z in profile]]
+        for tri in tessellate_polygon(verts):
+            pts = [verts[0][i] for i in tri]
+            B.face(pts, [(p.x / 4, p.z / 4) for p in pts], side_mat, want=want)
+    n = len(profile)
+    for i in range(n):
+        (xa, za), (xb, zb) = profile[i], profile[(i + 1) % n]
+        out = (zb - za, 0, -(xb - xa))  # outward normal of a counter-clockwise profile in x-z
+        B.face([(xa, y0, za), (xb, y0, zb), (xb, y1, zb), (xa, y1, za)],
+               [(0, 0), (1, 0), (1, 1), (0, 1)], edge_mats[i], want=out)
+
+
+def wheel(B, x, y, r, w):
+    seg = 12
+    side = 1 if y > 0 else -1
+    yi, yo = y - side * w / 2, y + side * w / 2
+    rim = []
+    for i in range(seg):
+        a0, a1 = 2 * math.pi * i / seg, 2 * math.pi * (i + 1) / seg
+        p = lambda a, yy: (x + math.cos(a) * r, yy, r + math.sin(a) * r)
+        B.face([p(a0, yi), p(a1, yi), p(a1, yo), p(a0, yo)], [(0, 0), (1, 0), (1, 1), (0, 1)],
+               M_CAR["trim"], want=(math.cos((a0 + a1) / 2), 0, math.sin((a0 + a1) / 2)))
+        rim.append(p(a0, yo))
+    B.face(rim, [(0.5 + 0.5 * math.cos(2 * math.pi * i / seg), 0.5 + 0.5 * math.sin(2 * math.pi * i / seg)) for i in range(seg)],
+           M_CAR["trim"], want=(0, side, 0))
+
+
+def car(name, L, W, H, belt, cabin, rear_drop, wheel_r, overhang):
+    """L length, W width, H roof height, belt = hood / waist height, cabin = (x where the
+    windshield starts, x where the rear window ends, windshield run, rear window run)."""
+    B = Builder([M_CAR["paint"], M_CAR["glass"], M_CAR["trim"], M_CAR["light"], M_CAR["tail"]])
+    c = 0.2  # ground clearance of the body
+    xf, xr = L / 2, -L / 2
+    body = [(xr + 0.12, c), (xf - 0.12, c), (xf, c + 0.18), (xf - 0.02, belt - 0.14), (xf - 0.3, belt),
+            (xr + 0.25, belt - rear_drop), (xr + 0.02, belt - rear_drop - 0.12), (xr, c + 0.2)]
+    P, T = M_CAR["paint"], M_CAR["trim"]
+    prism(B, body, -W / 2, W / 2, P, [T, T, P, P, P, P, P, T])
+    w0, w1, wf, wr = cabin
+    zc = belt - rear_drop * (0.0 if w1 > xr + 0.6 else 1.0)
+    cab = [(w1, zc), (w0, belt), (w0 - wf, H), (w1 + wr, H)]
+    G = M_CAR["glass"]
+    prism(B, cab, -W / 2 + 0.14, W / 2 - 0.14, G, [G, G, P, G])
+    # lights: front pair and rear pair, slightly proud of the body
+    for sy in (-1, 1):
+        y = sy * (W / 2 - 0.28)
+        B.face([(xf - 0.01, y - 0.2, belt - 0.3), (xf - 0.01, y + 0.2, belt - 0.3), (xf - 0.03, y + 0.2, belt - 0.17),
+                (xf - 0.03, y - 0.2, belt - 0.17)], [(0, 0), (1, 0), (1, 1), (0, 1)], M_CAR["light"], want=(1, 0, 0))
+        zt = belt - rear_drop - 0.22
+        B.face([(xr + 0.005, y - 0.22, zt), (xr + 0.005, y + 0.22, zt), (xr + 0.015, y + 0.22, zt + 0.12),
+                (xr + 0.015, y - 0.22, zt + 0.12)], [(0, 0), (1, 0), (1, 1), (0, 1)], M_CAR["tail"], want=(-1, 0, 0))
+    for wx in (xf - overhang, xr + overhang):
+        for sy in (-1, 1):
+            wheel(B, wx, sy * (W / 2 - 0.08), wheel_r, 0.22)
+    return B.obj(name, C_ASSETS)
+
+
 # ------------------------------------------------------------------ build
 campus_objs = [campus_building(b) for b in data["buildings"] if b["style"] == "campus"]
 houses = context_houses([b for b in data["buildings"] if b["style"] == "house"])
 fence_obj = fence()
+ground_objs = built_ground()
 assets = [
     tree("tree_conifer", "conifer", 0.3, 0.6, 0.4, 44, 1, cone=True),
     tree("tree_broad", "broad", 0.34, 0.6, 0.37, 40, 2),
     tree("tree_jacaranda", "jacaranda", 0.36, 0.62, 0.34, 40, 3),
     lamp(),
+    car("car_sedan", 4.45, 1.76, 1.45, 0.9, (0.75, -1.05, 0.7, 0.55), 0.06, 0.31, 0.95),
+    car("car_hatch", 3.95, 1.70, 1.50, 0.92, (0.55, -1.6, 0.65, 0.12), 0.0, 0.30, 0.8),
+    car("car_suv", 4.60, 1.85, 1.72, 1.12, (0.85, -2.0, 0.55, 0.1), 0.0, 0.36, 0.9),
 ]
 for i, a in enumerate(assets):  # line them up next to the campus for inspection
     a.location = (XMAX + 20 + i * 8, 0, 0)
@@ -420,5 +554,6 @@ def preview():
 
 
 n_trees = preview()
+print("ground pieces:", [(o.name, len(o.data.polygons)) for o in ground_objs])
 print("campus buildings:", len(campus_objs), "| houses faces:", len(houses.data.polygons),
       "| fence faces:", len(fence_obj.data.polygons), "| preview trees:", n_trees)

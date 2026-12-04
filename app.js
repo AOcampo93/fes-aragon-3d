@@ -120,12 +120,13 @@ function tex(url, { srgb = true, repeat = true } = {}) {
   });
 }
 
-const [V, TR, sat, splatA, splatB, tAs, tPa, tGr, tCo, tDi, cityG, assetsG] = await Promise.all([
+const [V, TR, sat, splatA, splatB, detail, tAs, tPa, tGr, tCo, tDi, cityG, assetsG] = await Promise.all([
   jsonLoader.loadAsync('data/viewer.json'),
   jsonLoader.loadAsync('data/trees.json'),
   tex('textures/satellite.jpg', { repeat: false }),
   tex('textures/splat_a.png', { srgb: false, repeat: false }),
   tex('textures/splat_b.png', { srgb: false, repeat: false }),
+  tex('textures/ground_detail.png', { srgb: false, repeat: false }),
   tex('textures/ground_asphalt_diff.jpg'),
   tex('textures/ground_paving_diff.jpg'),
   tex('textures/ground_grass_diff.jpg'),
@@ -143,6 +144,10 @@ const GW = XMAX - XMIN, GH = YMAX - YMIN;
 const rand = (i) => { const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 
 // ------------------------------------------------------------------ ground
+// The ground shader takes its photo coordinates from the world position, so the raised
+// walkways from Blender (material ground_raised) share it with the flat ground.
+const GB = new THREE.Vector4(XMIN, YMAX, GW, GH);
+let groundMat;
 {
   const g = new THREE.PlaneGeometry(GW, GH, 1, 1);
   g.rotateX(-Math.PI / 2);
@@ -151,11 +156,11 @@ const rand = (i) => { const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453; ret
   for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));
   const L = V.groundLum;
   const U = {
-    splatA: { value: splatA }, splatB: { value: splatB },
+    splatA: { value: splatA }, splatB: { value: splatB }, detail: { value: detail }, gb: { value: GB },
     tAs: { value: tAs }, tPa: { value: tPa }, tGr: { value: tGr }, tCo: { value: tCo }, tDi: { value: tDi },
     lumA: { value: new THREE.Vector3(L.asphalt, L.paving, L.grass) },
     lumB: { value: new THREE.Vector2(L.concrete, L.dirt) },
-    satLum: { value: L.satellite },
+    satLum: { value: L.satellite }, lotLum: { value: L.lot },
   };
   const m = new THREE.MeshStandardMaterial({ map: sat, roughness: 0.96, metalness: 0 });
   m.onBeforeCompile = (sh) => {
@@ -166,13 +171,15 @@ const rand = (i) => { const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453; ret
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vWPos;
-        uniform sampler2D splatA, splatB, tAs, tPa, tGr, tCo, tDi;
-        uniform vec3 lumA; uniform vec2 lumB; uniform float satLum;
+        uniform sampler2D splatA, splatB, detail, tAs, tPa, tGr, tCo, tDi;
+        uniform vec3 lumA; uniform vec2 lumB; uniform float satLum, lotLum; uniform vec4 gb;
         float lum3(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }`)
       .replace('#include <map_fragment>', `
-        vec3 sat = texture2D(map, vMapUv).rgb;
-        vec3 sA = texture2D(splatA, vMapUv).rgb;
-        vec3 sB = texture2D(splatB, vMapUv).rgb;
+        vec2 gUv = vec2((vWPos.x - gb.x) / gb.z, (vWPos.z + gb.y) / gb.w);
+        vec3 sat = texture2D(map, gUv).rgb;
+        vec3 sA = texture2D(splatA, gUv).rgb;
+        vec3 sB = texture2D(splatB, gUv).rgb;
+        vec3 dt = texture2D(detail, gUv).rgb;
         vec2 w = vec2(vWPos.x, -vWPos.z);
         vec3 cAs = texture2D(tAs, w / 2.5).rgb;
         vec3 cPa = texture2D(tPa, w / 1.8).rgb;
@@ -193,10 +200,17 @@ const rand = (i) => { const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453; ret
         col = mix(col, lum3(cCo) * hue * (0.16 / lumB.x) * b, sB.r);
         col = mix(col, lum3(cGr) * hue * (0.1 / lumA.z) * b, sB.g);
         col = mix(col, cPa * b * (0.11 / lumA.y), sA.g);
+        // parking lots: stall lines and parked cars are geometry now, so the photo gives
+        // way to clean asphalt; only bright beige patches (islands not rebuilt) keep the
+        // photo, while white cars in the photo (bright but colourless) disappear
+        vec3 lotCol = cAs * (lotLum / lumA.x) * 1.1;
+        float beige = smoothstep(0.12, 0.25, ((sat.r + sat.g) * 0.5 - sat.b) / max(lum3(sat), 0.01));
+        col = mix(col, mix(lotCol, col, smoothstep(0.14, 0.26, lum3(sat)) * beige), dt.r);
         float far = smoothstep(90.0, 380.0, length(vWPos - cameraPosition));
         col = mix(col, sat, far);
         diffuseColor.rgb *= col;`);
   };
+  groundMat = m;
   const ground = new THREE.Mesh(g, m);
   ground.receiveShadow = true;
   scene.add(ground);
@@ -216,7 +230,12 @@ cityG.scene.traverse((o) => {
   o.receiveShadow = true;
   const m = o.material;
   if (m.map) m.map.anisotropy = maxAniso;
-  if (m.name === 'roof_satellite') {
+  if (m.name === 'ground_raised') {
+    o.material = groundMat; // walkway tops: same shader and photo as the flat ground
+  } else if (m.name === 'lot_paint') {
+    m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -2;
+    o.castShadow = false;
+  } else if (m.name === 'roof_satellite') {
     m.map = sat; m.color.set(0xffffff); m.roughness = 0.92; m.metalness = 0; m.needsUpdate = true;
   } else if (m.name === 'window_band') {
     m.roughness = 0.1; m.metalness = 0.55; m.envMapIntensity = 1.5;
@@ -383,6 +402,106 @@ for (const { g, m } of parts('lamp')) {
 }
 for (const [x, y] of lamps) addObstacle({ t: 'c', x, y, r: 0.12 }, x - 1, y - 1, x + 1, y + 1);
 
+// ------------------------------------------------------------------ parked cars (instanced)
+// One car in 60 % of the stalls found in the photo: [x, y, heading, model, colour].
+const CAR_MODELS = ['car_sedan', 'car_hatch', 'car_suv'];
+const CAR_SIZE = [[4.45, 1.76], [3.95, 1.7], [4.6, 1.85]];
+CAR_MODELS.forEach((name, mi) => {
+  const rows = V.cars.filter((c) => c[3] === mi);
+  if (!rows.length) return;
+  for (const { g, m } of parts(name)) {
+    if (m.name === 'car_paint') { m.metalness = 0.25; m.roughness = 0.32; m.envMapIntensity = 1.3; }
+    if (m.name === 'car_glass') { m.metalness = 0.6; m.roughness = 0.06; m.envMapIntensity = 1.6; }
+    const im = new THREE.InstancedMesh(g, m, rows.length);
+    im.castShadow = true;
+    im.receiveShadow = true;
+    rows.forEach(([x, y, h, , col], i) => {
+      dummy.position.set(x, 0, -y);
+      dummy.rotation.set(0, h, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      if (m.name === 'car_paint') im.setColorAt(i, tint.setHex(col));
+    });
+    scene.add(im);
+  }
+});
+for (const [x, y, h, mi] of V.cars) {
+  const [L, W] = CAR_SIZE[mi], c = Math.cos(h), s = Math.sin(h);
+  const ring = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([a, b]) => [
+    x + (c * a * (L + 0.2)) / 2 - (s * b * (W + 0.1)) / 2, y + (s * a * (L + 0.2)) / 2 + (c * b * (W + 0.1)) / 2]);
+  addObstacle({ t: 'poly', rings: [ring] }, x - 3, y - 3, x + 3, y + 3);
+}
+
+// ------------------------------------------------------------------ 3D grass around the walker
+// A disc of grass tufts follows the camera on a world-fixed grid, so tufts stay put as you
+// walk. Each tuft reads ground_detail.png (G: density, B: green or dry) and the photo for
+// its brightness, so the grass matches the ground it grows on. Fewer tufts on phones.
+const grass = (() => {
+  const S = coarse ? 0.55 : 0.42, RAD = coarse ? 16 : 26;
+  const pos = [], tip = [], nrm = [];
+  for (let b = 0; b < 7; b++) { // one tuft: 7 tapered, leaning blades of unit height
+    const a = rand(b * 3.1 + 0.4) * Math.PI * 2, r = 0.03 + rand(b + 10.7) * 0.12;
+    const f = rand(b + 20.3) * Math.PI, lean = 0.12 + rand(b + 30.9) * 0.25, h = 0.7 + rand(b + 40.1) * 0.3;
+    const P = (side, y, k) => [Math.cos(a) * r + Math.cos(f) * 0.016 * side * k + Math.cos(a) * lean * y * y, y * h,
+      Math.sin(a) * r + Math.sin(f) * 0.016 * side * k + Math.sin(a) * lean * y * y];
+    const v = [P(-1, 0, 1), P(1, 0, 1), P(1, 0.55, 0.7), P(-1, 0.55, 0.7), P(0, 1, 0)];
+    for (const k of [0, 1, 2, 0, 2, 3, 3, 2, 4]) { pos.push(...v[k]); tip.push(v[k][1] / h); nrm.push(0, 1, 0); }
+  }
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('tip', new THREE.Float32BufferAttribute(tip, 1));
+  const n = Math.ceil(RAD / S), cells = [];
+  for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) if (Math.hypot(i, j) * S < RAD) cells.push(i, j);
+  geo.setAttribute('cell', new THREE.InstancedBufferAttribute(new Float32Array(cells), 2));
+  geo.instanceCount = cells.length / 2;
+  const U = { uCenter: { value: new THREE.Vector2() }, uTime: { value: 0 }, uDetail: { value: detail },
+    uSat: { value: sat }, gb: { value: GB }, satLum: { value: V.groundLum.satellite } };
+  const f = (v) => v.toFixed(3);
+  const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec2 cell; attribute float tip;
+        uniform vec2 uCenter; uniform float uTime, satLum; uniform sampler2D uDetail, uSat; uniform vec4 gb;
+        varying vec3 vGrass;
+        float h21(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`)
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
+      .replace('#include <begin_vertex>', `
+        vec2 ci = floor(uCenter / ${f(S)}) + cell;
+        vec2 wp = (ci + vec2(h21(ci), h21(ci + 17.3))) * ${f(S)}; // world x, z
+        vec2 duv = vec2((wp.x - gb.x) / gb.z, (wp.y + gb.y) / gb.w);
+        vec3 det = texture2D(uDetail, duv).rgb;
+        float keep = step(h21(ci + 5.1), det.g * 1.15);
+        float fade = 1.0 - smoothstep(${f(RAD * 0.6)}, ${f(RAD)}, length(wp - uCenter));
+        float hgt = mix(0.1, 0.34, det.g) * (0.65 + 0.7 * h21(ci + 9.7)) * keep * fade;
+        float ang = h21(ci + 3.3) * 6.2832, ca = cos(ang), sa = sin(ang);
+        vec3 p = position;
+        // absent tufts collapse to a point (scaling only the height would leave the
+        // leaning blades lying flat on the ground)
+        p.xz = mat2(ca, sa, -sa, ca) * p.xz * (0.8 + 0.5 * h21(ci + 1.9)) * keep * fade;
+        p.y *= hgt;
+        float sway = sin(uTime * 1.7 + wp.x * 0.35 + wp.y * 0.21) * 0.5 + sin(uTime * 2.9 + wp.x * 0.8) * 0.25;
+        p.xz += vec2(0.7, 0.35) * sway * tip * tip * hgt * 0.35;
+        vec3 transformed = vec3(wp.x + p.x, p.y, wp.y + p.z);
+        vec3 s = texture2D(uSat, duv).rgb;
+        float b = clamp(sqrt(max(dot(s, vec3(0.2126, 0.7152, 0.0722)), 0.001) / satLum), 0.7, 1.25);
+        vGrass = mix(vec3(0.46, 0.38, 0.2), vec3(0.2, 0.27, 0.09), det.b) * b * mix(0.6, 1.15, tip);`);
+    sh.fragmentShader = sh.fragmentShader
+      // both faces of a blade are lit as if facing up (no flipped normal on the back face)
+      .replace('#include <common>', '#include <common>\n#undef DOUBLE_SIDED\nvarying vec3 vGrass;')
+      .replace('#include <color_fragment>', 'diffuseColor.rgb *= vGrass;');
+  };
+  const mesh = new THREE.Mesh(geo, m);
+  mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
+  mesh.visible = false;
+  scene.add(mesh);
+  return { mesh, U, tufts: geo.instanceCount };
+})();
+
 // ------------------------------------------------------------------ labels and building list
 const labels = V.labels.map((l) => {
   const el = document.createElement('div');
@@ -448,6 +567,7 @@ function setMode(m) {
   $('#joy').style.display = m === 'walk' && coarse ? 'block' : 'none';
   if (m === 'air' && document.pointerLockElement) document.exitPointerLock();
   shadowBox(m === 'walk' ? 95 : 260);
+  grass.mesh.visible = m === 'walk';
   hint();
 }
 
@@ -761,6 +881,8 @@ renderer.setAnimationLoop(() => {
   if (mode === 'walk') walk(dt); else controls.update();
 
   sky.position.copy(camera.position);
+  grass.U.uCenter.value.set(camera.position.x, camera.position.z);
+  grass.U.uTime.value += dt;
   // keep the shadow box around what the viewer is looking at, snapped to texels to avoid shimmer
   if (mode === 'walk') camera.getWorldDirection(tmp).setY(0).normalize(), focus.set(camera.position.x + tmp.x * 45, 0, camera.position.z + tmp.z * 45);
   else focus.set(controls.target.x, 0, controls.target.z);

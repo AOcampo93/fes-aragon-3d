@@ -8,3 +8,5 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+# Debug images of the parking detection (03b_parking.py --debug)
+data/parking_debug_*

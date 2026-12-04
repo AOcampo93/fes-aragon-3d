@@ -1,10 +1,13 @@
 """Export the Blender scene for the web (run inside Blender after 05_blender_build.py).
 
-models/city.glb    campus buildings, surrounding houses, fence
+models/city.glb    campus buildings, surrounding houses, fence, raised walkways,
+                   parking islands and stall lines
 models/assets.glb  tree_conifer, tree_broad, tree_jacaranda, lamp (unit size, at the origin)
+                   and car_sedan, car_hatch, car_suv (real size, at the origin)
 
-The roof material carries the 4 MB satellite image; the web viewer already loads
-that image for the ground, so it is swapped for a 4x4 placeholder during export.
+The roof and raised-ground materials carry the 4 MB satellite image; the web viewer
+already loads that image for the ground, so it is swapped for a 4x4 placeholder
+during export.
 """
 import os
 
@@ -36,15 +39,18 @@ def export(path, objs):
     print("exported", os.path.basename(path), round(os.path.getsize(path) / 1e6, 2), "MB")
 
 
-roof_tex = next(n for n in bpy.data.materials["roof_satellite"].node_tree.nodes if n.type == "TEX_IMAGE")
-sat = roof_tex.image
+sat_nodes = [n for m in bpy.data.materials if m.node_tree for n in m.node_tree.nodes
+             if n.type == "TEX_IMAGE" and n.image and os.path.basename(n.image.filepath) == "satellite.jpg"]
+sat = sat_nodes[0].image
 placeholder = bpy.data.images.get("sat_placeholder") or bpy.data.images.new("sat_placeholder", 4, 4)
-roof_tex.image = placeholder
+for n in sat_nodes:
+    n.image = placeholder
 try:
-    city = [o for c in ("Campus", "Context", "Fence") for o in bpy.data.collections[c].objects]
+    city = [o for c in ("Campus", "Context", "Fence", "Ground") for o in bpy.data.collections[c].objects]
     export(os.path.join(OUT, "city.glb"), city)
 finally:
-    roof_tex.image = sat
+    for n in sat_nodes:
+        n.image = sat
 
 assets = list(bpy.data.collections["Assets"].objects)
 saved = {o.name: o.location.copy() for o in assets}
