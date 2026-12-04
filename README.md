@@ -32,7 +32,8 @@ Todo el proceso se hizo con **Claude Code**, el asistente de programación de An
 10. [Ajustar edificios](#ajustar-edificios)
 11. [Despliegue](#despliegue)
 12. [Límites conocidos](#límites-conocidos)
-13. [Créditos y licencias](#créditos-y-licencias)
+13. [Cómo mejorarlo](#cómo-mejorarlo)
+14. [Créditos y licencias](#créditos-y-licencias)
 
 ---
 
@@ -408,11 +409,155 @@ Producción corre en un VPS con **Coolify**, que levanta el contenedor y lo publ
 ## Límites conocidos
 
 - **Alturas:** salen del número de pisos de OpenStreetMap. Siete edificios no lo tienen y se estimaron.
-- **Fachadas:** todas usan el mismo estilo. Se parecen al campus, pero no son copia exacta de cada edificio. El siguiente paso natural es dar estilo propio a los más reconocibles (Biblioteca, Teatro, CIMA, edificios A) a partir de fotos.
+- **Fachadas:** todas usan el mismo estilo. Se parecen al campus, pero no son copia exacta de cada edificio. El siguiente paso natural es dar estilo propio a los más reconocibles (Biblioteca, Teatro, CIMA, edificios A) a partir de fotos; ver [Cómo mejorarlo](#cómo-mejorarlo).
 - **Estructuras faltantes:** unas 10 a 15 pequeñas (carpas, invernaderos, anexos) no están en OpenStreetMap. Solo se ven en la foto del piso.
 - **Especies de árbol:** son aproximadas. La posición y la altura sí vienen del mapa del dosel.
 - **Interiores:** no hay; los edificios son volúmenes cerrados.
 - **Imagen satelital:** es de **Esri World Imagery** y está sujeta a sus términos de uso. Para un uso comercial o una redistribución amplia, conviene revisarlos o cambiar la imagen por una ortofoto propia (de dron, por ejemplo). El pipeline solo necesita una imagen georreferenciada del mismo recuadro.
+
+---
+
+## Cómo mejorarlo
+
+Hoy el modelo se parece al campus pero se nota generado: todas las fachadas usan el mismo estilo, la foto del piso tiene 28 cm por píxel, hay tres modelos de árbol, el cielo es un degradado y no hay mobiliario. Esta tabla ordena las mejoras por lo que aportan contra lo que cuestan:
+
+| # | Mejora | Impacto | Esfuerzo | Qué archivos toca |
+|---|---|---|---|---|
+| 1 | Fachadas con fotos de 5 o 6 edificios clave | Alto | Medio | `01_osm.py`, `05_blender_build.py` |
+| 2 | Cielo HDRI, oclusión ambiental y ajuste de tono | Alto | Bajo | `app.js`, `05_blender_build.py` |
+| 3 | Texturas de piso fotografiadas en el campus | Medio | Bajo | `textures/`, paso 7 |
+| 4 | Ortofoto y alturas con dron | Alto | Medio, requiere permiso de vuelo | `02_imagery.py`, `01_osm.py` |
+| 5 | Mobiliario urbano desde OpenStreetMap | Medio | Bajo | `01_osm.py`, `app.js` |
+| 6 | Árboles por especie real y con niveles de detalle | Medio | Medio | `03_trees.py`, `05_blender_build.py` |
+| 7 | Capturas 3D (Gaussian splatting) de 1 o 2 lugares emblemáticos | Muy alto en ese lugar | Alto | `app.js` |
+
+Después de cualquier cambio: vuelve a correr los pasos afectados (normalmente 4 a 7), revisa en local, haz *push* y da **Redeploy** en Coolify.
+
+### Texturas más fieles: el flujo de trabajo
+
+Sirve para cualquier material: muro, piso, puerta o jardinera.
+
+1. **Fotografía.**
+   - Mejor en día nublado: la luz difusa no deja sombras duras ni brillos.
+   - Toma de frente, lo más perpendicular posible, con algo de medida conocida en la toma (una loseta, un ladrillo, un flexómetro) para saber la escala.
+   - Para muros y pisos, busca una zona de al menos 2 × 2 m sin nada encima.
+2. **Corrige la perspectiva** para que quede como vista de frente: herramienta *Perspectiva* de Affinity Photo o GIMP, o en código con OpenCV (`cv2.getPerspectiveTransform` con las cuatro esquinas).
+3. **Limpia** personas, autos, ramas y letreros con relleno inteligente (pincel *Inpainting* de Affinity, *Content-Aware Fill* de Photoshop).
+4. **Empareja la luz.** Si una parte quedó más clara que otra, el mosaico la repite y se nota. Un filtro de paso alto o un ajuste de niveles por zonas la empareja.
+5. **Hazla repetible (*seamless*).** Desplaza la imagen la mitad de su tamaño (Affinity: *Filtros → Distorsión → Afín*, 50 %) y borra la costura que queda en medio con el pincel de clonar o *Inpainting*.
+6. **Genera los mapas PBR** (normal y rugosidad) a partir de la foto con [Materialize](https://boundingboxsoftware.com/materialize/) (gratis, Windows), Adobe Substance 3D Sampler o Blender.
+7. **Respeta la escala real.** Cada textura representa un tamaño fijo en metros (tabla de abajo): recorta la foto a ese tamaño.
+8. **Exporta.** 1024 px por lado (2048 solo para lo que se ve muy de cerca), JPG calidad 85. Usa PNG solo si la textura lleva transparencia.
+
+Con Claude Code y el MCP de Affinity, los pasos 2 a 5 pueden automatizarse en parte por script.
+
+### Dónde va cada textura
+
+| Textura | Archivo | Tamaño real | Después de cambiarla |
+|---|---|---|---|
+| Asfalto | `textures/ground_asphalt_diff.jpg` | 2.5 m | Paso 7 |
+| Adoquín | `textures/ground_paving_diff.jpg` | 1.8 m | Paso 7 |
+| Pasto | `textures/ground_grass_diff.jpg` | 2 m (mezclada con una copia a 6.3 m) | Paso 7 |
+| Concreto | `textures/ground_concrete_diff.jpg` | 2 m | Paso 7 |
+| Tierra | `textures/ground_dirt_diff.jpg` | 1.3 m (mezclada con una copia a 4.1 m) | Paso 7 |
+| Muro estriado | `textures/wall_ribbed_grey.jpg`, `_tan.jpg`, `_nor.jpg` | 2 × 2 m | Pasos 5 a 7 |
+| Franja de ventanas | `textures/window_band.jpg` | 4.8 × 1.8 m | Pasos 5 a 7 |
+| Puerta | `textures/door.jpg` | Una hoja de puerta | Pasos 5 a 7 |
+| Reja | `textures/fence_bars.png` (con transparencia) | 1 × 2.4 m | Pasos 5 a 7 |
+| Follaje | `textures/leaves_*.png` (con transparencia) | Un grupo de hojas | Pasos 5 a 7 |
+| Corteza | `textures/bark.jpg` | Vuelta completa del tronco | Pasos 5 a 7 |
+
+- **Piso.**
+  - El visor lee estos archivos directamente: reemplázalos con el mismo nombre.
+  - Corre después el paso 7, que mide el brillo promedio de cada textura. El shader lo usa para teñirla con el color de la foto satelital; sin ese paso, el piso queda demasiado claro u oscuro.
+  - Para que tu foto sobreviva a una nueva corrida del paso 4, guárdala también como `textures/src/<material>_diff.jpg`: el paso 4 no descarga de Poly Haven lo que ya existe.
+- **Relieve del piso.** Los mapas de normales (`ground_*_nor.jpg`) ya se generan, pero el visor todavía no los usa. Conectarlos al shader del piso es una mejora barata que se nota mucho de cerca.
+- **Muros.**
+  - El paso 4 los dibuja por código (estrías cada 10 cm). Para usar una foto, cambia en `04_textures.py` el dibujo por `Image.open("tu_foto.jpg")`.
+  - Si tu foto no mide 2 m, ajusta `WALL_TILE` en `05_blender_build.py`.
+
+### Fachadas propias por edificio
+
+Es el salto más grande en parecido. Hoy no existe en el pipeline; es el siguiente cambio natural. Hay dos formas:
+
+- **Módulo repetible (recomendado para los edificios A, L y similares).** Casi todos repiten un mismo eje (muro, ventana, columna). Basta fotografiar y rectificar un eje, medir su ancho y alto, y declararlo en `OVERRIDES`:
+
+  ```python
+  "Biblioteca Jesús Reyes Heroles": dict(
+      levels=2, floor=4.2,
+      facade=dict(texture="facades/biblioteca_eje.jpg", bay=6.0, height=4.2),
+  ),
+  ```
+
+  En `05_blender_build.py`, `campus_building` tendría que mapear la textura cada `bay` metros a lo largo de cada lado, en lugar de la franja de ventanas genérica. Conviene conservar las ventanas hundidas como geometría: la profundidad real se ve mucho mejor que una foto plana.
+- **Fachada completa (para edificios únicos: Teatro, CIMA, Gimnasio).** Se rectifica una foto por cada lado y se mapea de esquina a esquina. Pide más trabajo de limpieza (árboles, gente) y más peso en texturas.
+
+**Fuentes de fotos:**
+- Tus propias tomas.
+- [Mapillary](https://www.mapillary.com/), si hay cobertura en el campus (CC BY-SA 4.0).
+- Wikimedia Commons, revisando la licencia de cada foto.
+
+### Ortofoto y alturas con dron
+
+Un vuelo de dron sobre el campus, procesado con [OpenDroneMap / WebODM](https://www.opendronemap.org/) (libre), Pix4D, Agisoft Metashape o DJI Terra, entrega tres cosas:
+
+- **Ortofoto de 2 a 5 cm por píxel**, contra 28 cm de la imagen actual. Además resuelve el tema de la licencia de Esri, porque sería imagen propia.
+  - El paso 2 solo necesita una imagen georreferenciada del mismo recuadro: recórtala a `common.bounds_latlon()`, que tiene proporción 4:3.
+  - Guárdala como `textures/satellite.jpg` y omite la descarga de Esri.
+- **Modelo de superficie (DSM).** Da la altura real de techos y copas.
+  - Con la mediana del DSM dentro de cada huella menos el nivel del suelo se obtiene la altura de cada edificio. Va al campo `height` de `campus.json` o, mejor, a la etiqueta `height=*` en OpenStreetMap.
+  - Las copas también sirven: el paso 3 puede leer el DSM en lugar del mapa global de árboles.
+- **Malla texturizada.** Sirve para reemplazar uno o dos edificios emblemáticos por su versión real (reducida y con la textura horneada).
+
+Volar sobre la UNAM requiere autorización de la facultad y cumplir la regulación de drones de la AFAC (NOM-107-SCT3-2019).
+
+### Más realismo en el visor, sin tocar los datos
+
+- **Cielo HDRI.** Uno de [Poly Haven](https://polyhaven.com/hdris) (CC0) en lugar del degradado da reflejos reales en las ventanas. Se carga con el cargador de HDR de three.js y se pasa por `PMREMGenerator`. Uno de 1k pesa alrededor de 1.5 MB.
+- **Oclusión ambiental horneada.** En Blender (*Cycles → Bake → Ambient Occlusion*), guardada en colores de vértice o en un *lightmap*. Oscurece esquinas, la base de los muros y el piso bajo las marquesinas, sin costo al renderizar. En escritorio también se puede usar `GTAOPass` en tiempo real.
+- **Tono y color.** `AgXToneMapping` maneja mejor las luces altas que el ACES actual. Un leve ajuste de color hacia la bruma típica del valle también ayuda.
+- **Sombras en cascada** (`three/addons/csm/CSM.js`): nítidas de cerca y presentes a lo lejos.
+- **Sol a la hora real** con [SunCalc](https://github.com/mourner/suncalc) para las coordenadas del campus, y un control para recorrer el día.
+- **Viento:** un leve balanceo de las hojas en el *vertex shader*.
+- **Celulares:** activa lo más pesado solo en escritorio, con la misma condición `coarse` que hoy reduce las sombras en celular.
+
+### Vegetación
+
+- **Especies reales.**
+  - Un recorrido anotando las especies de los árboles grandes, o las observaciones de [iNaturalist](https://www.inaturalist.org/) en la zona, puede alimentar una lista de excepciones por coordenada en `03_trees.py`.
+  - Las jacarandas florecen en marzo: con una ortofoto de primavera se pueden detectar sus copas moradas automáticamente.
+- **Mejores modelos.** Más tarjetas por copa, con ramas visibles, y niveles de detalle: modelo completo de cerca e *impostores* (una imagen orientada a la cámara) a lo lejos.
+- **Arbustos, setos y pasto.**
+  - OpenStreetMap tiene `natural=scrub` y `barrier=hedge` para arbustos y setos.
+  - Para el pasto, matas instanciadas solo cerca de la cámara.
+
+### Mobiliario y detalle urbano
+
+- **Desde OpenStreetMap:** `amenity=bench` (bancas), `amenity=waste_basket` (botes), `highway=street_lamp` (luminarias reales en lugar de las estimadas), `amenity=bicycle_parking` y `amenity=parking`.
+  - El paso 1 puede extraer esos puntos.
+  - El visor los instancia igual que hoy los postes, con modelos CC0 de Poly Haven, Kenney o Quaternius.
+- **Si no están mapeados**, se agregan en OpenStreetMap con el editor iD. Mejora el mapa para todos, y el modelo los toma en la siguiente corrida.
+- **Geometría que falta:** guarniciones, escalones, rampas, las cubiertas de los andadores, porterías y tableros en las canchas, y sus líneas pintadas (se pueden trazar desde la ortofoto).
+- **Autos** estacionados al azar dentro de las áreas `amenity=parking`.
+
+### Capturas 3D de lugares emblemáticos
+
+- **Gaussian splatting.** Se graba un video caminando alrededor de un lugar (la explanada, la entrada principal), se entrena un *splat* con Postshot, Polycam, Luma o nerfstudio, y se muestra en three.js con [Spark](https://sparkjs.dev/) o [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D).
+  - En ese punto se ve fotorrealista.
+  - Cada captura pesa entre 20 y 100 MB, así que conviene cargarla solo al acercarse.
+- **Google Photorealistic 3D Tiles** con [3DTilesRendererJS](https://github.com/NASA-AMMOS/3DTilesRendererJS) es otra vía. Requiere llave de Google Maps Platform y respetar sus términos: atribución visible, y no extraer ni guardar la geometría.
+
+### Cuidar el rendimiento mientras mejora
+
+- **Texturas comprimidas en GPU** (KTX2/Basis, con `gltf-transform` y `KTX2Loader`). Ocupan de 4 a 8 veces menos memoria de video. Es indispensable en celular si se agregan muchas fotos.
+- **Geometría comprimida** con *meshopt* o Draco. En producción, nginx puede servir los `.glb` directamente: el `.json` en base64 existe solo para hosts que no aceptan `.glb`.
+- **Presupuesto sugerido:**
+  - menos de 15 MB de descarga;
+  - menos de 300 *draw calls*;
+  - 60 cuadros por segundo en un celular de gama media.
+
+  Se mide con `renderer.info` y las herramientas del navegador.
+- **Detalle por zonas:** carga lo más pesado (fachadas con foto, *splats*) solo cuando la cámara se acerca.
 
 ---
 
