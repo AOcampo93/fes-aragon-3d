@@ -1,0 +1,30 @@
+{
+ "asphalt": {
+  "id": "asphalt_07",
+  "size_m": 2.5
+ },
+ "paving": {
+  "id": "herringbone_pavement_04",
+  "size_m": 1.8
+ },
+ "grass": {
+  "id": "leafy_grass",
+  "size_m": 2.0
+ },
+ "concrete": {
+  "id": "concrete_floor_01",
+  "size_m": 2.0
+ },
+ "dirt": {
+  "id": "grass_path_2",
+  "size_m": 1.0
+ },
+ "wallbase": {
+  "id": "concrete_wall_008",
+  "size_m": 2.71
+ },
+ "bark": {
+  "id": "bark_platanus",
+  "size_m": 1.5
+ }
+}

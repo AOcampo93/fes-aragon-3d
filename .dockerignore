@@ -1,0 +1,15 @@
+*
+!Dockerfile
+!deploy/nginx.conf
+!index.html
+!app.js
+!data/viewer.json
+!data/trees.json
+!models/city.json
+!models/assets.json
+!textures/satellite.jpg
+!textures/satellite_small.jpg
+!textures/splat_a.png
+!textures/splat_b.png
+!textures/ground_*_diff.jpg
+!docs/preview.jpg

@@ -1,0 +1,10 @@
+# Poly Haven source downloads (step 04 downloads them again)
+textures/src/
+# Blender autosave backups
+*.blend1
+# Python and system clutter
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store

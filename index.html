@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FES Aragón en 3D</title>
+<meta name="description" content="Recorrido 3D del campus de la FES Aragón (UNAM) en el navegador, generado a partir de OpenStreetMap, imagen satelital y un mapa de altura de árboles.">
+<meta name="theme-color" content="#002b7a">
+<meta property="og:type" content="website">
+<meta property="og:title" content="FES Aragón en 3D">
+<meta property="og:description" content="Camina o vuela por el campus de la FES Aragón en tu navegador.">
+<meta property="og:url" content="https://fes-aragon.arturoocampo.com/">
+<meta property="og:image" content="https://fes-aragon.arturoocampo.com/docs/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23002b7a'/%3E%3Cpath d='M6 22l10-12 10 12z' fill='%23d59f0f'/%3E%3Crect x='9' y='22' width='14' height='4' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: campus wayfinding, calm and clear, never in the way of the walk
+   IDEA: the blue-and-gold UNAM directory sign you stop at on campus
+   PICTURE: the full-screen 3D campus itself; the sign floats over it
+   COLOUR and TYPE: UNAM blue #002b7a panels, gold #d59f0f accent, white text; Barlow Condensed titles, Barlow text
+   LAYOUT: canvas fills the screen; sign top-left, minimap bottom-right, controls hint bottom-left */
+:root{color-scheme:dark;--blue:#002b7a;--gold:#d59f0f;--panel:rgba(0,31,92,.88)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#a9bccd;color:#fff;font:15px/1.45 Barlow,system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+.panel,.hint,#mini{z-index:3}
+.panel{position:fixed;left:14px;top:14px;width:min(320px,calc(100vw - 28px));background:var(--panel);backdrop-filter:blur(6px);
+  border-radius:12px;padding:14px 16px 12px;box-shadow:0 8px 28px rgba(0,0,0,.28);border-top:4px solid var(--gold)}
+h1{font:600 28px/1.05 'Barlow Condensed',Barlow,sans-serif;margin:0 0 4px;text-wrap:balance}
+.sub{margin:0 0 12px;font-size:14px;opacity:.86}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+button,select{touch-action:manipulation;font:600 15px Barlow,sans-serif;min-height:44px;border-radius:8px;border:1px solid rgba(255,255,255,.28);
+  background:rgba(255,255,255,.08);color:#fff;cursor:pointer;padding:0 12px}
+button:hover,select:hover{background:rgba(255,255,255,.16)}
+button[aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#1d1500}
+button:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+select{width:100%;font-size:16px}
+select option{color:#000}
+label.l{display:block;font-size:13px;opacity:.8;margin:6px 0 4px}
+details{margin-top:10px;font-size:13px;opacity:.9}
+summary{cursor:pointer;min-height:28px}
+details p{margin:6px 0}
+details a{color:#ffd56b}
+.hint{position:fixed;left:14px;bottom:14px;max-width:min(470px,calc(100vw - 290px));background:var(--panel);border-radius:10px;
+  padding:9px 13px;font-size:14px;pointer-events:none;transition:opacity .6s}
+.hint.fade{opacity:0}
+.hint kbd{font:600 12px Barlow,sans-serif;background:rgba(255,255,255,.16);border-radius:4px;padding:1px 6px}
+#mini{position:fixed;right:14px;bottom:14px;width:240px;height:180px;border-radius:10px;border:2px solid rgba(255,255,255,.85);
+  box-shadow:0 6px 20px rgba(0,0,0,.3);cursor:crosshair;background:#556}
+.lbl{position:fixed;left:0;top:0;padding:3px 9px;border-radius:6px;background:rgba(0,43,122,.86);border-bottom:2px solid var(--gold);
+  font:600 13px Barlow,sans-serif;white-space:nowrap;pointer-events:none;will-change:transform;display:none}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:rgba(255,255,255,.85);
+  box-shadow:0 0 0 1px rgba(0,0,0,.4);display:none;pointer-events:none}
+#joy{position:fixed;left:0;top:0;width:120px;height:120px;border-radius:50%;background:rgba(0,31,92,.4);
+  border:2px solid rgba(255,255,255,.5);display:none;pointer-events:none;opacity:.6;z-index:2}
+#joy.on{opacity:1}
+#joy.run{border-color:var(--gold);box-shadow:0 0 0 6px rgba(213,159,15,.35)}
+#joy i{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;background:rgba(213,159,15,.9);
+  box-shadow:0 2px 8px rgba(0,0,0,.3)}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:var(--blue);z-index:5;transition:opacity .5s}
+#load div{width:min(360px,80vw);text-align:center}
+#load h2{font:600 34px/1.05 'Barlow Condensed',Barlow,sans-serif;margin:0 0 6px}
+#load p{margin:0 0 14px;opacity:.85}
+#bar{height:8px;border-radius:4px;background:rgba(255,255,255,.18);overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:var(--gold);transition:width .2s}
+#load small{display:block;margin-top:10px;opacity:.75}
+@media (max-width:600px){
+  .panel{padding:10px 12px}
+  h1{font-size:22px}
+  .sub,details{display:none}
+  #mini{width:132px;height:99px;right:10px;bottom:10px}
+  .hint{max-width:calc(100vw - 160px);font-size:13px;left:10px;bottom:10px}
+}
+@media (max-height:500px){
+  .panel{padding:8px 12px;width:min(290px,calc(100vw - 28px))}
+  h1{font-size:22px}
+  .sub,details,label.l{display:none}
+  button,select{min-height:40px}
+  #mini{width:150px;height:112px}
+  .hint{max-width:calc(100vw - 190px);font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){#bar i,#load,.hint{transition:none}}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="load"><div>
+  <h2>FES Aragón en 3D</h2>
+  <p>Preparando el campus: edificios, árboles y calles.</p>
+  <div id="bar"><i></i></div>
+  <small id="load-msg">Cargando…</small>
+</div></div>
+
+<canvas id="c" tabindex="0" aria-label="Vista 3D del campus"></canvas>
+<div id="cross"></div>
+<div id="joy" aria-hidden="true"><i></i></div>
+
+<section class="panel" aria-label="Controles del recorrido">
+  <h1>FES Aragón <span style="color:var(--gold)">en 3D</span></h1>
+  <p class="sub">Modelo generado con mapas abiertos, imagen satelital y un mapa de árboles. Las alturas y fachadas son aproximadas.</p>
+  <div class="modes">
+    <button id="b-walk" aria-pressed="false">Caminar</button>
+    <button id="b-air" aria-pressed="true">Vista aérea</button>
+  </div>
+  <label class="l" for="goto">Ir a un edificio</label>
+  <select id="goto"><option value="">Elige un edificio…</option></select>
+  <details>
+    <summary>Fuentes y créditos</summary>
+    <p>Edificios, calles y canchas: © colaboradores de <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> (ODbL).</p>
+    <p>Imagen satelital: Esri World Imagery (Esri, Maxar, Earthstar Geographics).</p>
+    <p>Árboles: Meta y World Resources Institute, mapa de altura del dosel a 1 m (CC BY 4.0).</p>
+    <p>Texturas de piso y corteza: Poly Haven (CC0). Estilo de fachadas tomado de fotos de Wikimedia Commons.</p>
+  </details>
+</section>
+
+<div class="hint" id="hint"></div>
+<canvas id="mini" width="480" height="360" aria-label="Minimapa: haz clic para ir a ese punto"></canvas>
+
+<script>
+addEventListener('error', function () {
+  var m = document.getElementById('load-msg');
+  if (m) m.textContent = 'Algo falló al preparar el modelo. Recarga la página; si sigue igual, tu navegador quizá no tiene WebGL.';
+});
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
