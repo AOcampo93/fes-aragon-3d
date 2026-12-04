@@ -3,6 +3,7 @@ buildings with heights and facade style, ground areas by material,
 the campus fence with its openings, and labels."""
 import json
 import random
+import re
 
 from shapely.geometry import LineString, Point, Polygon, MultiPolygon, mapping
 from shapely.geometry.polygon import orient
@@ -59,6 +60,7 @@ OVERRIDES = {
     "Enfermeria": dict(levels=1),
     "Centro Técnologico": dict(height=6.0),
 }
+A_BLOCK = re.compile(r"A\d{1,2}\b")  # A1 ... A12, also "A12 Posgrado Campus Fes Aragón"
 
 member_ways = set()
 for e in els:
@@ -95,6 +97,8 @@ for e in els:
             levels = 0
         if on_campus:
             spec = dict(levels=levels or (1 if p.area < 150 else 2), floor=3.6, windows="bands", color="grey")
+            if A_BLOCK.match(name):
+                spec["levels"] = 3  # OSM says 2; the classroom blocks have a ground floor and two upper floors
             spec.update(OVERRIDES.get(name, {}))
             height = spec.get("height", spec["levels"] * spec["floor"] + 0.9)
             style = "campus"

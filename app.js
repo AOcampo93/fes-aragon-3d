@@ -179,7 +179,7 @@ let groundMat;
         vec3 sat = texture2D(map, gUv).rgb;
         vec3 sA = texture2D(splatA, gUv).rgb;
         vec3 sB = texture2D(splatB, gUv).rgb;
-        vec3 dt = texture2D(detail, gUv).rgb;
+        vec4 dt = texture2D(detail, gUv);
         vec2 w = vec2(vWPos.x, -vWPos.z);
         vec3 cAs = texture2D(tAs, w / 2.5).rgb;
         vec3 cPa = texture2D(tPa, w / 1.8).rgb;
@@ -206,6 +206,10 @@ let groundMat;
         vec3 lotCol = cAs * (lotLum / lumA.x) * 1.1;
         float beige = smoothstep(0.12, 0.25, ((sat.r + sat.g) * 0.5 - sat.b) / max(lum3(sat), 0.01));
         col = mix(col, mix(lotCol, col, smoothstep(0.14, 0.26, lum3(sat)) * beige), dt.r);
+        // paved courtyards and plazas that the map leaves out (alpha of ground_detail.png):
+        // pavers in the colour of the photo
+        float plaza = clamp((1.0 - dt.a) * 2.0, 0.0, 1.0);
+        col = mix(col, mix(cPa, lum3(cPa) * hue, 0.45) * b * (0.11 / lumA.y), plaza);
         float far = smoothstep(90.0, 380.0, length(vWPos - cameraPosition));
         col = mix(col, sat, far);
         diffuseColor.rgb *= col;`);
@@ -232,9 +236,13 @@ cityG.scene.traverse((o) => {
   if (m.map) m.map.anisotropy = maxAniso;
   if (m.name === 'ground_raised') {
     o.material = groundMat; // walkway tops: same shader and photo as the flat ground
-  } else if (m.name === 'lot_paint') {
+  } else if (m.name === 'lot_paint' || m.name === 'floor_mark') {
     m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -2;
     o.castShadow = false;
+  } else if (m.name === 'pond_water') {
+    m.roughness = 0.05; m.metalness = 0.4; m.envMapIntensity = 1.4;
+  } else if (m.name === 'steel_blue' || m.name === 'rail_yellow') {
+    m.metalness = 0.3; m.roughness = 0.45;
   } else if (m.name === 'roof_satellite') {
     m.map = sat; m.color.set(0xffffff); m.roughness = 0.92; m.metalness = 0; m.needsUpdate = true;
   } else if (m.name === 'window_band') {
@@ -273,10 +281,23 @@ function segDist(x, y, a, b) {
   const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
 }
-for (const b of V.buildings) {
-  const xs = b.o.map((p) => p[0]), ys = b.o.map((p) => p[1]);
-  const o = { t: 'poly', rings: [b.o, ...b.k] };
-  addObstacle(o, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+function addPoly(rings) {
+  const xs = rings[0].map((p) => p[0]), ys = rings[0].map((p) => p[1]);
+  addObstacle({ t: 'poly', rings }, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+}
+// rectangle of length L along heading h and width W, centred on (x, y)
+function rect(x, y, h, L, W) {
+  const c = Math.cos(h), s = Math.sin(h);
+  return [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([a, b]) => [x + (c * a * L - s * b * W) / 2, y + (s * a * L + c * b * W) / 2]);
+}
+// A blocks bring their own outline (c) without the open corridor, so the walker can enter it
+for (const b of V.buildings) addPoly(b.c ? [b.c] : [b.o, ...b.k]);
+const DT = V.details;
+for (const ring of DT.walls) addPoly([ring]); // corridor columns and stairs
+for (const [x, y, h, w, d] of DT.planters) addPoly([rect(x, y, h, w + 0.1, d + 0.1)]);
+if (DT.monument) {
+  const [x, y, r] = DT.monument;
+  addObstacle({ t: 'c', x, y, r }, x - r, y - r, x + r, y + r);
 }
 for (const line of V.fence) {
   for (let i = 0; i < line.length - 1; i++) {
@@ -299,7 +320,7 @@ function blocked(x, y, r = 0.35) {
   return false;
 }
 
-// ------------------------------------------------------------------ trees and lamps (instanced)
+// ------------------------------------------------------------------ trees (instanced)
 // Alpha-tested foliage vanishes at a distance because mipmaps average its alpha away.
 // Scale alpha up with the mip level so crowns keep their coverage when seen from far.
 function keepCoverage(m, size) {
@@ -364,43 +385,48 @@ for (const [x, y, , r] of TR.trees) {
   addObstacle(o, x - 1, y - 1, x + 1, y + 1);
 }
 
-const lamps = [];
-const lampGrid = new Set();
-for (const p of V.paths) {
-  let acc = 12;
-  for (let i = 0; i < p.p.length - 1; i++) {
-    const [x0, y0] = p.p[i], [x1, y1] = p.p[i + 1];
-    const L = Math.hypot(x1 - x0, y1 - y0);
-    if (L < 0.01) continue;
-    const ux = (x1 - x0) / L, uy = (y1 - y0) / L;
-    while (acc < L) {
-      const x = x0 + ux * acc, y = y0 + uy * acc;
-      const side = lamps.length % 2 ? 1 : -1;
-      const off = p.w / 2 + 0.6;
-      const lx = x + uy * off * side, ly = y - ux * off * side;
-      const key = `${Math.round(lx / 9)},${Math.round(ly / 9)}`;
-      if (!lampGrid.has(key) && !blocked(lx, ly, 0.8)) {
-        lampGrid.add(key);
-        lamps.push([lx, ly, Math.atan2(y - ly, x - lx)]);
-      }
-      acc += 26;
-    }
-    acc -= L;
+// ------------------------------------------------------------------ street furniture (instanced)
+// From 03d_details.py, one list per model of [x, y, heading, base height]; the heading
+// turns the model's +X axis. Shrubs grow in the planters, scaled like the trees.
+const FOOT = { bench: [1.8, 0.6], recycling: [3.1, 0.6] };
+const ROUND = { lamp: 0.1, sign_post: 0.1, chess_table: 1.05 };
+for (const [name, rows] of Object.entries(DT.props)) {
+  if (!rows.length) continue;
+  for (const { g, m } of parts(name)) {
+    if (m.name === 'iron_blue') { m.metalness = 0.35; m.roughness = 0.45; }
+    if (m.name === 'lamp_glass') { m.emissive.set(0xfff4dd); m.emissiveIntensity = 0.25; }
+    const im = new THREE.InstancedMesh(g, m, rows.length);
+    im.castShadow = true;
+    im.receiveShadow = true;
+    rows.forEach(([x, y, h, z], i) => {
+      dummy.position.set(x, z, -y);
+      dummy.rotation.set(0, h, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+    });
+    scene.add(im);
+  }
+  for (const [x, y, h] of rows) {
+    if (ROUND[name]) addObstacle({ t: 'c', x, y, r: ROUND[name] }, x - 2, y - 2, x + 2, y + 2);
+    else addPoly([rect(x, y, h, ...FOOT[name])]);
   }
 }
-for (const { g, m } of parts('lamp')) {
-  const im = new THREE.InstancedMesh(g, m, lamps.length);
+for (const { g, m } of parts('shrub')) {
+  const im = new THREE.InstancedMesh(g, m, DT.shrubs.length);
   im.castShadow = true;
-  lamps.forEach(([x, y, a], i) => {
-    dummy.position.set(x, 0, -y);
-    dummy.rotation.set(0, a, 0);
-    dummy.scale.set(1, 1, 1);
+  im.receiveShadow = true;
+  DT.shrubs.forEach(([x, y, z, r, h], i) => {
+    dummy.position.set(x, z, -y);
+    dummy.rotation.set(0, rand(i * 5) * Math.PI * 2, 0);
+    dummy.scale.set(r, h, r);
     dummy.updateMatrix();
     im.setMatrixAt(i, dummy.matrix);
+    const shade = 0.8 + rand(i * 13) * 0.35;
+    im.setColorAt(i, tint.setRGB(shade * 0.95, shade, shade * 0.9));
   });
   scene.add(im);
 }
-for (const [x, y] of lamps) addObstacle({ t: 'c', x, y, r: 0.12 }, x - 1, y - 1, x + 1, y + 1);
 
 // ------------------------------------------------------------------ parked cars (instanced)
 // One car in 60 % of the stalls found in the photo: [x, y, heading, model, colour].
@@ -427,10 +453,8 @@ CAR_MODELS.forEach((name, mi) => {
   }
 });
 for (const [x, y, h, mi] of V.cars) {
-  const [L, W] = CAR_SIZE[mi], c = Math.cos(h), s = Math.sin(h);
-  const ring = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([a, b]) => [
-    x + (c * a * (L + 0.2)) / 2 - (s * b * (W + 0.1)) / 2, y + (s * a * (L + 0.2)) / 2 + (c * b * (W + 0.1)) / 2]);
-  addObstacle({ t: 'poly', rings: [ring] }, x - 3, y - 3, x + 3, y + 3);
+  const [L, W] = CAR_SIZE[mi];
+  addPoly([rect(x, y, h, L + 0.2, W + 0.1)]);
 }
 
 // ------------------------------------------------------------------ 3D grass around the walker

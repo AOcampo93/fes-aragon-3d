@@ -6,21 +6,30 @@ textures/ground_detail.png R  parking lot asphalt (the viewer drops the photo th
                               its painted lines and parked cars are now real geometry)
                           G  grass density for the 3D grass, from the photo
                           B  how green that grass is (0 = dry straw, 1 = green)
+                          A  255 minus 127 x plaza: paved courtyards that OpenStreetMap
+                              does not map (never 0, so browsers keep the colour channels)
 
 Walkways are every paved area from OpenStreetMap inside the campus (footways buffered
 to their width, plazas, concrete) minus buildings, roads, parking lots and pitches.
 Grass grows on the unpaved ground of the campus and on mapped parks outside it:
 dense and green where the photo is green, sparse and straw coloured where it is dry,
 and not at all on bright bare soil such as worn shortcuts.
+
+Plazas: the courtyards between the classroom blocks A1..A12 are paved (Google Maps
+photos), but OpenStreetMap leaves them blank. Unmapped campus ground is paved where the
+photo is lit and colourless (grey pavers; grass, even dry, is yellow), with small gaps
+such as tree shadows closed, and in front of each block's corridor (14 m) and around the
+rest of it (3 m), except where the photo shows a vivid lawn.
 """
 import json
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from shapely.geometry import LineString, Polygon, shape
 from shapely.ops import unary_union
 
-from common import DATA, TEX, XMAX, XMIN, YMAX, YMIN
+from common import DATA, TEX, XMAX, XMIN, YMAX, YMIN, a_blocks
 
 DETAIL_RES = 0.7  # metres per pixel of ground_detail.png
 
@@ -54,8 +63,16 @@ walk = (paved.intersection(campus.buffer(1.0))
 walk = walk.buffer(0.1, join_style=2).buffer(-0.1, join_style=2).simplify(0.1)
 walk_polys = [p for p in polys(walk) if p.area > 4.0]
 isl_polys = [p.simplify(0.05) for p in polys(islands)]
-json.dump(dict(walk=[rings(p) for p in walk_polys], islands=[rings(p) for p in isl_polys]),
-          open(DATA / "ground3d.json", "w"), separators=(",", ":"))
+
+# ------------------------------------------------------------------ plazas around the A blocks
+aprons = []
+for k in a_blocks(d["buildings"]).values():
+    (x0, y0), (ux, uy), (nx, ny), L, Wd = k["p0"], k["u"], k["n"], k["L"], k["W"]
+    P = lambda s, t: (x0 + ux * s + nx * t, y0 + uy * s + ny * t)  # t > 0: out of the corridor side
+    aprons.append(Polygon([P(-3, 14), P(L + 3, 14), P(L + 3, -Wd - 3), P(-3, -Wd - 3)]))
+plazas = (unary_union(aprons).intersection(campus)
+          .difference(buildings.buffer(0.2)).difference(asphalt.buffer(0.3))
+          .difference(lots.buffer(0.5)).difference(pitches).difference(walk))
 print(f"walkways: {len(walk_polys)} pieces, {sum(p.area for p in walk_polys):,.0f} m2 | "
       f"islands: {len(isl_polys)}")
 
@@ -97,8 +114,34 @@ def smooth(e0, e1, x):
 
 green = smooth(-0.01, 0.05, g - np.maximum(r, b))
 bare = smooth(0.58, 0.72, lum) * (1 - green)
-density = np.clip(0.38 + 0.62 * green - 1.0 * bare, 0, 1) * soft
+# a lawn worth keeping inside a plaza: clearly green and yellow in CIELAB, not grey pavers
+lab = np.ascontiguousarray(np.asarray(sat.filter(ImageFilter.GaussianBlur(1.2)).convert("LAB")))
+a_star, b_star = (lab[..., i].view(np.int8).astype(np.float32) for i in (1, 2))  # PIL stores a*, b* as int8
+lawn = smooth(10, 16, -a_star) * smooth(10, 16, b_star)
+# lit, colourless ground in the photo (full resolution, then 0.7 m cells)
+full = cv2.cvtColor(cv2.GaussianBlur(cv2.imread(str(TEX / "satellite.jpg")), (0, 0), 1.5), cv2.COLOR_BGR2LAB).astype(np.float32)
+grey = ((full[..., 2] - 128 < 11) & (full[..., 1] - 128 > -11) & (full[..., 0] > 60)).astype(np.float32)
+grey = (cv2.resize(grey, (W, H), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
+disc = lambda m: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(m / DETAIL_RES) | 1,) * 2)
+grey = cv2.morphologyEx(cv2.morphologyEx(grey, cv2.MORPH_OPEN, disc(1.5)), cv2.MORPH_CLOSE, disc(5.0))
+in_campus = raster(campus.difference(hard))
+plaza = np.clip(raster(plazas) + grey, 0, 1) * in_campus * (1 - lawn)
+plaza = (cv2.morphologyEx((plaza > 0.5).astype(np.uint8), cv2.MORPH_OPEN, disc(2.0)))
+cnts, _ = cv2.findContours(plaza, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+plaza_polys = []
+for c in cnts:
+    if len(c) >= 4:
+        q = Polygon([(XMIN + (x + 0.5) * DETAIL_RES, YMAX - (y + 0.5) * DETAIL_RES) for x, y in c[:, 0]]).buffer(0)
+        if q.area > 8:
+            plaza_polys += polys(q.simplify(0.5))
+plaza = cv2.GaussianBlur(plaza.astype(np.float32), (0, 0), 0.6)
+g3 = json.load(open(DATA / "ground3d.json"))
+g3["plazas"] = [rings(p) for p in plaza_polys]
+json.dump(g3, open(DATA / "ground3d.json", "w"), separators=(",", ":"))
+print(f"plazas: {len(plaza_polys)} pieces, {np.sum(plaza > 0.5) * DETAIL_RES ** 2:,.0f} m2")
+density = np.clip(0.38 + 0.62 * green - 1.0 * bare, 0, 1) * soft * (1 - plaza)
 density = np.asarray(Image.fromarray((density * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8)))
-out = np.dstack([(lot_mask * 255).astype(np.uint8), density, (green * 255).astype(np.uint8)])
-Image.fromarray(out, "RGB").save(TEX / "ground_detail.png", optimize=True)
+out = np.dstack([(lot_mask * 255).astype(np.uint8), density, (green * 255).astype(np.uint8),
+                 (255 - 127 * plaza).astype(np.uint8)])
+Image.fromarray(out, "RGBA").save(TEX / "ground_detail.png", optimize=True)
 print(f"ground_detail.png {W}x{H} | grass on {np.mean(density > 40) * (XMAX - XMIN) * (YMAX - YMIN):,.0f} m2")

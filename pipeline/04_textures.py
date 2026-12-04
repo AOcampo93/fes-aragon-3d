@@ -209,3 +209,106 @@ bd[cut:] = white[cut:]
 save(Image.fromarray(bd.astype(np.uint8)), "bark.jpg", quality=85)
 
 json.dump(meta, open(TEX / "polyhaven.json", "w"), indent=1)
+
+# ============================================================= campus details (step 03d)
+# Drawn from Google Maps photos of the campus (the photos are only a reference).
+from PIL import ImageFont  # noqa: E402
+
+drng = np.random.default_rng(11)
+
+# ------------------------------------------------------------- diagonal board-marked concrete
+# End walls of the A blocks: square panels of boards laid at 45 degrees, each panel the
+# mirror of its neighbour so the grooves meet in chevrons. One tile = one 4 m panel.
+S = 1024
+yy, xx = np.mgrid[0:S, 0:S] / (S / 4.0)  # metres
+u = (xx + yy) / math.sqrt(2)  # across the boards
+board = np.floor(u / 0.142)
+phase = (u % 0.142) / 0.142
+groove = np.clip(np.minimum(phase, 1 - phase) * 9, 0, 1)
+tone = (np.sin(board * 12.9898) * 43758.5453) % 1.0  # each board a slightly different shade
+grain = np.asarray(Image.fromarray((drng.random((S // 8, S // 8)) * 255).astype(np.uint8)).resize((S, S), Image.BICUBIC)) / 255.0
+streak = np.asarray(Image.fromarray((drng.random((8, S // 16)) * 255).astype(np.uint8)).resize((S, S), Image.BICUBIC)) / 255.0
+v = 0.70 + 0.05 * (tone - 0.5) + 0.06 * (grain - 0.5) - 0.07 * np.clip(streak - 0.55, 0, 1) * 3
+v *= 0.62 + 0.38 * groove
+rgb = np.stack([v * 0.98, v * 0.99, v * 1.01], -1)
+save(Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8)), "wall_diagonal.jpg", quality=86)
+save(height_to_normal(groove * 0.7 + grain * 0.05, 18), "wall_diagonal_nor.jpg", quality=90)
+
+# ------------------------------------------------------------- painted concrete (corridors, parapets)
+paint = np.asarray(Image.open(TEX / "concrete_smooth.jpg").convert("L")).astype(np.float32) / 255.0
+paint = 0.80 + (paint - paint.mean()) * 0.35
+save(Image.fromarray((np.clip(np.stack([paint * 0.99, paint, paint * 1.0], -1), 0, 1) * 255).astype(np.uint8)),
+     "concrete_paint.jpg", quality=85)
+
+# ------------------------------------------------------------- blue steel door (1 m x 2.2 m)
+db = Image.new("RGB", (256, 560), (28, 46, 120))
+dbd = ImageDraw.Draw(db)
+for i in range(560):
+    s_ = 1.0 - 0.15 * i / 560
+    dbd.line([(0, i), (256, i)], fill=(int(30 * s_), int(50 * s_), int(128 * s_)))
+dbd.rectangle([0, 0, 255, 559], outline=(18, 28, 70), width=10)
+for y0 in (60, 300):
+    dbd.rectangle([34, y0, 222, y0 + 200], outline=(22, 36, 95), width=6)
+dbd.rectangle([200, 270, 214, 330], fill=(190, 190, 196))
+save(db, "door_blue.jpg", quality=88)
+
+# ------------------------------------------------------------- block names (A1..A12), 4 x 3 atlas
+font = ImageFont.load_default(size=150)
+atlas = Image.new("RGB", (1024, 768), (196, 196, 192))
+for i in range(12):
+    cell = Image.new("RGB", (256, 256), (200, 200, 196))
+    cd = ImageDraw.Draw(cell)
+    cd.rectangle([0, 0, 255, 255], outline=(150, 150, 146), width=6)
+    text = f"A{i + 1}"
+    l, t, r, b_ = cd.textbbox((0, 0), text, font=font, stroke_width=7)
+    txt = Image.new("L", (r - l + 40, b_ - t + 20), 0)
+    ImageDraw.Draw(txt).text((20 - l, 10 - t), text, font=font, fill=255, stroke_width=7, stroke_fill=255)
+    txt = txt.transform(txt.size, Image.AFFINE, (1, 0.22, -0.11 * txt.size[1], 0, 1, 0), Image.BICUBIC)  # italic
+    scale = min(220 / txt.size[0], 150 / txt.size[1])
+    txt = txt.resize((int(txt.size[0] * scale), int(txt.size[1] * scale)), Image.LANCZOS)
+    blue = Image.new("RGB", txt.size, (40, 78, 170))
+    cell.paste(blue, ((256 - txt.size[0]) // 2, (256 - txt.size[1]) // 2), txt)
+    atlas.paste(cell, ((i % 4) * 256, (i // 4) * 256))
+save(atlas, "a_signs.jpg", quality=90)
+
+# ------------------------------------------------------------- direction sign plates, 4 rows
+plates = Image.new("RGB", (512, 512), (244, 244, 240))
+pdr = ImageDraw.Draw(plates)
+for row, ang in enumerate((90, 135, 45, 0)):
+    y0 = row * 128
+    pdr.rectangle([0, y0, 511, y0 + 127], outline=(40, 60, 140), width=6)
+    cx, cy = 60, y0 + 64
+    ca, sa = math.cos(math.radians(ang)), -math.sin(math.radians(ang))
+    tip = (cx + ca * 34, cy + sa * 34)
+    tail = (cx - ca * 30, cy - sa * 30)
+    pdr.line([tail, tip], fill=(20, 20, 24), width=12)
+    left = (tip[0] - ca * 22 - sa * 18, tip[1] - sa * 22 + ca * 18)
+    right = (tip[0] - ca * 22 + sa * 18, tip[1] - sa * 22 - ca * 18)
+    pdr.polygon([tip, left, right], fill=(20, 20, 24))
+    for k, wline in enumerate((300, 260, 330)):  # stand-in for the destination names
+        yl = y0 + 26 + k * 30
+        pdr.rectangle([120, yl, 120 + wline, yl + 13], fill=(60, 60, 66))
+save(plates, "sign_plates.jpg", quality=90)
+
+# ------------------------------------------------------------- "punto de reunion" floor mark
+M_ = 512
+mk = Image.new("RGB", (M_, M_), (236, 236, 230))
+md = ImageDraw.Draw(mk)
+md.rectangle([22, 22, M_ - 23, M_ - 23], fill=(28, 150, 74))
+c = M_ / 2
+for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):  # four arrows from the corners to the centre
+    tip = (c + sx * 92, c + sy * 92)
+    base_ = (c + sx * 205, c + sy * 205)
+    md.line([base_, tip], fill=(240, 240, 236), width=34)
+    px_, py_ = -sy, sx
+    md.polygon([(tip[0] - sx * 4, tip[1] - sy * 4),
+                (tip[0] + sx * 62 + px_ * 46, tip[1] + sy * 62 + py_ * 46),
+                (tip[0] + sx * 62 - px_ * 46, tip[1] + sy * 62 - py_ * 46)], fill=(240, 240, 236))
+md.ellipse([c - 62, c - 62, c + 62, c + 62], fill=(240, 240, 236))
+for dx in (-26, 0, 26):  # three people in the circle
+    md.ellipse([c + dx - 9, c - 40, c + dx + 9, c - 22], fill=(28, 150, 74))
+    md.rounded_rectangle([c + dx - 11, c - 18, c + dx + 11, c + 34], 8, fill=(28, 150, 74))
+wear = (drng.random((M_ // 4, M_ // 4)) * 255).astype(np.uint8)
+wear = np.asarray(Image.fromarray(wear).resize((M_, M_), Image.BICUBIC)).astype(np.float32) / 255
+mk = Image.fromarray(np.clip(np.asarray(mk).astype(np.float32) * (0.86 + 0.14 * wear[..., None]), 0, 255).astype(np.uint8))
+save(mk, "meeting_point.jpg", quality=88)

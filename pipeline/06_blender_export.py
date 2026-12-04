@@ -1,9 +1,11 @@
 """Export the Blender scene for the web (run inside Blender after 05_blender_build.py).
 
 models/city.glb    campus buildings, surrounding houses, fence, raised walkways,
-                   parking islands and stall lines
-models/assets.glb  tree_conifer, tree_broad, tree_jacaranda, lamp (unit size, at the origin)
-                   and car_sedan, car_hatch, car_suv (real size, at the origin)
+                   parking islands and stall lines, Las Torres, planters and
+                   meeting-point marks
+models/assets.glb  tree_conifer, tree_broad, tree_jacaranda, shrub (unit size, at the
+                   origin); lamp, bench, recycling, chess_table, sign_post and
+                   car_sedan, car_hatch, car_suv (real size, at the origin)
 
 The roof and raised-ground materials carry the 4 MB satellite image; the web viewer
 already loads that image for the ground, so it is swapped for a 4x4 placeholder

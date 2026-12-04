@@ -2,9 +2,11 @@
 
 Run inside Blender:  exec(open('<project>/pipeline/05_blender_build.py').read())
 Creates collections Campus, Context, Fence, Ground, Assets, Preview; 06_blender_export.py
-writes models/city.glb (buildings, fence, raised walkways, parking islands and paint)
-and models/assets.glb (three tree species and a lamp post, unit sized for instancing,
-plus three car models at real size).
+writes models/city.glb (buildings, fence, raised walkways, parking islands and paint,
+Las Torres, planters and meeting-point marks) and models/assets.glb (three tree species
+and a shrub, unit sized for instancing, plus lamp, bench, recycling bins, chess table,
+direction sign and three car models at real size). The classroom blocks A1..A12 get
+their own design (a_block); data/details.json comes from 03d_details.py.
 """
 import json
 import math
@@ -93,7 +95,19 @@ M = dict(
     island=material("island_top", "concrete_smooth.jpg", rough=0.85),
     curb_yellow=material("curb_yellow", color=(0.86, 0.64, 0.12), rough=0.6),
     paint=material("lot_paint", color=(0.86, 0.85, 0.80), rough=0.7),
+    # classroom blocks A1..A12 and campus details (data/details.json)
+    a_paint=material("a_paint", "concrete_paint.jpg", rough=0.85),
+    a_diag=material("a_diagonal", "wall_diagonal.jpg", normal="wall_diagonal_nor.jpg", rough=0.9),
+    door_blue=material("door_blue", "door_blue.jpg", rough=0.4, nonrepeat=True),
+    a_sign=material("a_sign", "a_signs.jpg", rough=0.6, nonrepeat=True),
+    steel=material("steel_blue", color=(0.05, 0.09, 0.32), rough=0.45),
+    rail_yellow=material("rail_yellow", color=(0.86, 0.66, 0.10), rough=0.5),
+    torres=material("torres_concrete", "concrete_smooth.jpg", rough=0.85),
+    torres_red=material("torres_red", color=(0.80, 0.26, 0.15), rough=0.6),
+    water=material("pond_water", color=(0.10, 0.14, 0.15), rough=0.08),
+    mark=material("floor_mark", "meeting_point.jpg", rough=0.7, nonrepeat=True),
 )
+DET = json.load(open(os.path.join(ROOT, "data", "details.json")))
 HOUSE_COLORS = [(0.80, 0.74, 0.62), (0.70, 0.46, 0.36), (0.55, 0.55, 0.53), (0.86, 0.78, 0.46),
                 (0.62, 0.72, 0.80), (0.84, 0.62, 0.56), (0.90, 0.88, 0.82), (0.52, 0.58, 0.46)]
 M_HOUSE = [material(f"house_wall_{i}", color=c, rough=0.9) for i, c in enumerate(HOUSE_COLORS)]
@@ -244,6 +258,179 @@ def campus_building(b):
     return ob
 
 
+def beam(B, a, b, w, mat):
+    """Square bar of side w from point a to point b (no end caps)."""
+    a, b = Vector(a), Vector(b)
+    d = (b - a).normalized()
+    side = d.cross(Vector((0, 0, 1)))
+    side = side.normalized() if side.length > 1e-3 else Vector((1, 0, 0))
+    up = side.cross(d).normalized()
+    hw = w / 2
+    cs = [side * hw + up * hw, -side * hw + up * hw, -side * hw - up * hw, side * hw - up * hw]
+    for i in range(4):
+        c0, c1 = cs[i], cs[(i + 1) % 4]
+        B.face([tuple(a + c0), tuple(b + c0), tuple(b + c1), tuple(a + c1)],
+               [(0, 0), (1, 0), (1, 0.1), (0, 0.1)], mat, want=tuple((c0 + c1).normalized()))
+
+
+def a_block(b, k):
+    """Classroom block (photos of A3 and A12), three floors: open corridor on the courtyard
+    side with columns, a painted parapet on every upper floor and doors and windows set
+    back 2.3 m; window bands between concrete fins on the back; blank end walls of diagonal
+    board-marked concrete carrying the block's name; a blue steel stair at one end."""
+    (x0, y0), (ux, uy), (nx, ny), L, Wd = k["p0"], k["u"], k["n"], k["L"], k["W"]
+    H, fh, LV = b["height"], b["floor"], b["levels"]
+    top = LV * fh  # underside of the roof fascia
+    D = 2.3  # corridor depth
+    P_, A, ST = M["a_paint"], M["a_diag"], M["steel"]
+    B = Builder([P_])
+
+    def Q(s_, t, z):  # s along the corridor edge, t into the block, z up
+        return (x0 + ux * s_ - nx * t, y0 + uy * s_ - ny * t, z)
+
+    def N(ns, nt, nz=0.0):
+        return (ux * ns - nx * nt, uy * ns - ny * nt, nz)
+
+    def lbox(s0, s1, t0, t1, z0, z1, mat, sides="sStT", top=True, bottom=False, tile=2.0):
+        f = {"s": ([Q(s0, t0, z0), Q(s0, t1, z0), Q(s0, t1, z1), Q(s0, t0, z1)], N(-1, 0), t1 - t0),
+             "S": ([Q(s1, t0, z0), Q(s1, t1, z0), Q(s1, t1, z1), Q(s1, t0, z1)], N(1, 0), t1 - t0),
+             "t": ([Q(s0, t0, z0), Q(s1, t0, z0), Q(s1, t0, z1), Q(s0, t0, z1)], N(0, -1), s1 - s0),
+             "T": ([Q(s0, t1, z0), Q(s1, t1, z0), Q(s1, t1, z1), Q(s0, t1, z1)], N(0, 1), s1 - s0)}
+        for key in sides:
+            pts, nrm, w = f[key]
+            B.face(pts, [(0, z0 / tile), (w / tile, z0 / tile), (w / tile, z1 / tile), (0, z1 / tile)], mat, want=nrm)
+        for z, on, want in ((z1, top, (0, 0, 1)), (z0, bottom, (0, 0, -1))):
+            if on:
+                B.face([Q(s0, t0, z), Q(s1, t0, z), Q(s1, t1, z), Q(s0, t1, z)],
+                       [(s0 / tile, t0 / tile), (s1 / tile, t0 / tile), (s1 / tile, t1 / tile), (s0 / tile, t1 / tile)],
+                       mat, want=want)
+
+    # corridor: floor, a slab with a painted parapet on every upper floor, roof edge, columns
+    lbox(0, L, 0, D, 0, 0.15, P_, sides="sSt")
+    for j in range(1, LV):
+        lbox(0, L, 0, D, j * fh - 0.3, j * fh, P_, sides="sSt", bottom=True)
+        lbox(0, L, 0, 0.15, j * fh, j * fh + 1.05, P_, sides="sStT")
+    lbox(0, L, 0, D, top, H, P_, sides="sSt", top=False, bottom=True)
+    n_bays = max(4, round(L / 7.2))
+    bay = L / n_bays
+    for i in range(n_bays + 1):
+        c = min(max(i * bay - 0.225, 0.0), L - 0.45)
+        lbox(c, c + 0.45, 0, 0.5, 0.15, top, P_, top=False)
+    # set-back corridor wall: a door and a window in every bay, on every floor
+    pf, uu, nf = (x0 - nx * D, y0 - ny * D), (ux, uy), (nx, ny)
+    for kf in range(LV):
+        zf = 0.15 if kf == 0 else kf * fh
+        zc = top if kf == LV - 1 else (kf + 1) * fh - 0.3
+        for i in range(n_bays):
+            a, e = i * bay, (i + 1) * bay
+            ops = []  # (s0, s1, z0, z1, kind)
+            if e - a >= 5.0:
+                ops.append((a + 0.8, a + 1.8, zf, zf + 2.2, "door"))
+                ops.append((a + 2.4, e - 0.7, zf + 1.0, zf + 2.6, "win"))
+            else:
+                ops.append((a + 0.7, e - 0.7, zf + 1.0, zf + 2.6, "win"))
+            cur = a
+            for s0, s1, z0, z1, kind in ops:
+                wall_strip(B, pf, uu, nf, cur, s0, zf, zc, P_, 0)
+                wall_strip(B, pf, uu, nf, s0, s1, z1, zc, P_, 0)
+                if kind == "win":
+                    wall_strip(B, pf, uu, nf, s0, s1, zf, z0, P_, 0)
+                    window(B, pf, uu, nf, s0, s1, z0, z1)
+                else:
+                    B.face([Q(s0, D - 0.02, z0), Q(s1, D - 0.02, z0), Q(s1, D - 0.02, z1), Q(s0, D - 0.02, z1)],
+                           [(0, 0), (1, 0), (1, 1), (0, 1)], M["door_blue"], want=N(0, -1))
+                    wall_strip(B, pf, uu, nf, s0, s1, zf, z0, P_, 0)
+                cur = s1
+            wall_strip(B, pf, uu, nf, cur, e, zf, zc, P_, 0)
+    # back: window bands between concrete fins
+    pb, nb = (x0 - nx * Wd, y0 - ny * Wd), (-nx, -ny)
+    wall = M["smooth"]
+    for kf in range(b["levels"]):
+        z0 = kf * fh
+        sill, head = z0 + 0.9, z0 + 2.7
+        wall_strip(B, pb, uu, nb, 0, L, z0, sill, wall, 0)
+        wall_strip(B, pb, uu, nb, 0, 0.8, sill, head, wall, 0)
+        wall_strip(B, pb, uu, nb, L - 0.8, L, sill, head, wall, 0)
+        window(B, pb, uu, nb, 0.8, L - 0.8, sill, head)
+        wall_strip(B, pb, uu, nb, 0, L, head, z0 + fh, wall, 0)
+    wall_strip(B, pb, uu, nb, 0, L, b["levels"] * fh, H, wall, 0)
+    sf = 1.8
+    while sf < L - 1.0:
+        lbox(sf - 0.12, sf + 0.12, Wd, Wd + 0.55, 0, H - 0.05, wall)
+        sf += 3.6
+    # end walls: 2 x 2 diagonal panels, mirrored like a chevron, and the block's name
+    tm = (D + Wd) / 2
+    idx = int(k["label"][1:]) - 1
+    cu0, cu1 = (idx % 4) / 4, (idx % 4 + 1) / 4
+    cv1, cv0 = 1 - (idx // 4) / 3, 1 - (idx // 4 + 1) / 3
+    for se, sgn in ((0.0, -1), (L, 1)):
+        for i, (ta, tb) in enumerate(((D, tm), (tm, Wd))):
+            for j, (za, zb) in enumerate(((0, H / 2), (H / 2, H))):
+                pw, ph = (tb - ta) / 4, (zb - za) / 4
+                uvs = [(0, 0), (pw, 0), (pw, ph), (0, ph)]
+                if (i + j) % 2:
+                    uvs = [(pw - u_, v_) for u_, v_ in uvs]
+                B.face([Q(se, ta, za), Q(se, tb, za), Q(se, tb, zb), Q(se, ta, zb)], uvs, A, want=N(sgn, 0))
+        s0, s1 = (se - 0.12, se) if sgn < 0 else (se, se + 0.12)
+        ta, tb, za, zb = Wd - 3.1, Wd - 0.7, H - 3.2, H - 0.8
+        lbox(s0, s1, ta, tb, za, zb, P_, sides="tT")
+        face_s = s0 if sgn < 0 else s1
+        # the name reads left to right for someone facing the wall
+        uv = [(cu1, cv0), (cu0, cv0), (cu0, cv1), (cu1, cv1)] if sgn < 0 else [(cu0, cv0), (cu1, cv0), (cu1, cv1), (cu0, cv1)]
+        B.face([Q(face_s, ta, za), Q(face_s, tb, za), Q(face_s, tb, zb), Q(face_s, ta, zb)], uv, M["a_sign"], want=N(sgn, 0))
+    # blue steel stair against the end wall, a switchback in two lanes up to every upper
+    # corridor: 10 steps out along the wall to a half landing, 10 back to the floor landing
+    se, sgn = (0.0, -1) if k["stair"] == 0 else (L, 1)
+    S = lambda d: se + sgn * d  # d = distance out from the end wall
+    tA, n_st, run = D + 1.2, 10, 0.28
+    rise = fh / (2 * n_st)
+    tH = tA + n_st * run  # start of the half landing
+    tE = tH + 1.2         # its far edge
+
+    def sbox(d0, d1, t0, t1, z0, z1, **kw):
+        lbox(min(S(d0), S(d1)), max(S(d0), S(d1)), t0, t1, z0, z1, ST, **kw)
+
+    def rail(p, q):  # hand rail and yellow mid rail 1.0 and 0.5 m over the walking line p-q
+        (d0, t0, z0), (d1, t1, z1) = p, q
+        for hgt, mat, w in ((1.0, ST, 0.05), (0.5, M["rail_yellow"], 0.035)):
+            beam(B, Q(S(d0), t0, z0 + hgt), Q(S(d1), t1, z1 + hgt), w, mat)
+        nseg = max(1, round(math.hypot(d1 - d0, t1 - t0) / 1.4))
+        for i in range(nseg + 1):
+            f = i / nseg
+            d_, t_, z_ = d0 + (d1 - d0) * f, t0 + (t1 - t0) * f, z0 + (z1 - z0) * f
+            beam(B, Q(S(d_), t_, z_), Q(S(d_), t_, z_ + 1.0), 0.04, ST)
+
+    for j in range(LV - 1):
+        z0, zh, zf = j * fh, j * fh + fh / 2, (j + 1) * fh
+        sbox(0.15, 2.65, 0.35, tA, zf - 0.08, zf, bottom=True)  # floor landing at the corridor
+        sbox(0.15, 2.65, tH, tE, zh - 0.08, zh, bottom=True)    # half landing
+        for i in range(n_st):
+            zt = z0 + (i + 1) * rise  # inner lane, going out
+            sbox(0.2, 1.35, tA + i * run, tA + (i + 1) * run, zt - 0.04, zt, sides="sStT")
+            zt = zh + (i + 1) * rise  # outer lane, coming back
+            sbox(1.45, 2.6, tH - (i + 1) * run, tH - i * run, zt - 0.04, zt, sides="sStT")
+        for d in (0.2, 1.35):
+            beam(B, Q(S(d), tA, z0 - 0.12), Q(S(d), tH, zh - 0.12), 0.12, ST)
+        for d in (1.45, 2.6):
+            beam(B, Q(S(d), tH, zh - 0.12), Q(S(d), tA, zf - 0.12), 0.12, ST)
+        rail((1.4, tA, z0), (1.4, tH, zh))
+        rail((1.4, tH, zh), (1.4, tA, zf))
+        rail((2.61, tH, zh), (2.61, tA, zf))
+        rail((2.61, tH, zh), (2.61, tE - 0.04, zh))
+        rail((2.61, tE - 0.04, zh), (0.15, tE - 0.04, zh))
+        rail((2.61, tA, zf), (2.61, 0.4, zf))
+        rail((2.61, 0.4, zf), (0.15, 0.4, zf))
+    rail((1.4, tA, top), (0.15, tA, top))  # top landing: guard over the inner lane
+    for d, t, z1 in ((2.55, 0.45, top), (2.55, tA - 0.1, top), (2.55, tH + 0.1, top - fh / 2),
+                     (2.55, tE - 0.1, top - fh / 2), (0.25, tE - 0.1, top - fh / 2)):
+        sbox(d - 0.05, d + 0.05, t - 0.05, t + 0.05, 0, z1 - 0.08, top=False)
+    roof(B, [[Q(0, 0, 0)[:2], Q(L, 0, 0)[:2], Q(L, Wd, 0)[:2], Q(0, Wd, 0)[:2]]], H)
+    ob = B.obj(b["name"] or b["id"], C_CAMPUS)
+    ob["osm_id"] = b["id"]
+    ob["levels"] = b["levels"]
+    return ob
+
+
 def context_houses(blds):
     B = Builder([])
     for b in blds:
@@ -363,18 +550,97 @@ def tree(name, leaf, trunk_top, crown_c, crown_r, cards, seed, cone=False):
     return ob
 
 
-def lamp():
-    B = Builder([M_METAL, M_LIGHT])
-    seg = 6
+M_IRON = material("iron_blue", color=(0.07, 0.12, 0.38), rough=0.5)
+M_TABLE = material("table_concrete", "concrete_smooth.jpg", rough=0.8)
+M_PLATE = material("sign_plates", "sign_plates.jpg", rough=0.5, nonrepeat=True)
+M_BINS = [material(f"bin_{n}", color=c, rough=0.55) for n, c in (
+    ("green", (0.10, 0.42, 0.16)), ("blue", (0.08, 0.26, 0.62)), ("yellow", (0.90, 0.70, 0.08)),
+    ("grey", (0.42, 0.44, 0.47)), ("red", (0.68, 0.09, 0.07)))]
+
+
+def cyl(B, cx, cy, r0, r1, z0, z1, seg, mat, top=True):
     for i in range(seg):
         a0, a1 = 2 * math.pi * i / seg, 2 * math.pi * (i + 1) / seg
-        p = lambda a, r, z: (math.cos(a) * r, math.sin(a) * r, z)
-        B.face([p(a0, 0.07, 0), p(a1, 0.07, 0), p(a1, 0.045, 4.2), p(a0, 0.045, 4.2)],
-               [(0, 0), (1, 0), (1, 1), (0, 1)], M_METAL, want=(math.cos(a0 + 0.5), math.sin(a0 + 0.5), 0))
-    B.box(0.35, 0, 0.8, 0.08, 4.12, 4.2, 0, M_METAL, M_METAL)
-    B.box(0.65, 0, 0.5, 0.3, 3.98, 4.12, 0, M_METAL, M_METAL)
-    B.box(0.65, 0, 0.42, 0.24, 3.94, 3.98, 0, M_LIGHT, M_LIGHT)
+        p = lambda a, r, z: (cx + math.cos(a) * r, cy + math.sin(a) * r, z)
+        B.face([p(a0, r0, z0), p(a1, r0, z0), p(a1, r1, z1), p(a0, r1, z1)],
+               [(i / seg, 0), ((i + 1) / seg, 0), ((i + 1) / seg, 1), (i / seg, 1)], mat,
+               want=(math.cos((a0 + a1) / 2), math.sin((a0 + a1) / 2), 0))
+    if top and r1 > 0.001:
+        B.face([(cx + math.cos(2 * math.pi * i / seg) * r1, cy + math.sin(2 * math.pi * i / seg) * r1, z1) for i in range(seg)],
+               [(0.5 + 0.5 * math.cos(2 * math.pi * i / seg), 0.5 + 0.5 * math.sin(2 * math.pi * i / seg)) for i in range(seg)],
+               mat, want=(0, 0, 1))
+
+
+def lamp():
+    """Walkway lamp of the photos: slim dark-blue pole and a round lantern with a cap."""
+    B = Builder([M_IRON, M_LIGHT])
+    cyl(B, 0, 0, 0.07, 0.05, 0, 4.35, 8, M_IRON, top=False)
+    rings = [(0.0, 4.36), (0.2, 4.42), (0.28, 4.55), (0.27, 4.68), (0.18, 4.78)]
+    for (r0, z0), (r1, z1) in zip(rings[:-1], rings[1:]):
+        cyl(B, 0, 0, r0, r1, z0, z1, 12, M_LIGHT, top=False)
+    cyl(B, 0, 0, 0.34, 0.05, 4.76, 4.92, 12, M_IRON)
     return B.obj("lamp", C_ASSETS)
+
+
+def bench():
+    """Blue wrought-iron bench, 1.8 m, front towards +Y."""
+    I = M_IRON
+    B = Builder([I])
+    for sx in (-0.86, 0.86):
+        B.box(sx, 0.22, 0.05, 0.05, 0, 0.42, 0, I, I)
+        B.box(sx, -0.21, 0.05, 0.05, 0, 0.92, 0, I, I)
+        B.box(sx, 0.02, 0.05, 0.5, 0.62, 0.66, 0, I, I)
+        B.box(sx, 0.24, 0.04, 0.04, 0.42, 0.64, 0, I, I)
+    for k_ in range(5):
+        B.box(0, -0.17 + k_ * 0.095, 1.8, 0.07, 0.40, 0.44, 0, I, I)
+    for k_ in range(3):
+        z = 0.55 + k_ * 0.12
+        B.box(0, -0.23, 1.76, 0.03, z, z + 0.07, 0, I, I)
+    return B.obj("bench", C_ASSETS)
+
+
+def recycling():
+    """Five coloured bins under a blue frame (photo of the A12 courtyard), along +X."""
+    I = M_IRON
+    B = Builder([I] + M_BINS)
+    for sx in (-1.52, 1.52):
+        B.box(sx, 0, 0.06, 0.06, 0, 1.25, 0, I, I)
+    B.box(0, 0, 3.1, 0.08, 1.15, 1.25, 0, I, I)
+    B.box(0, -0.27, 3.04, 0.05, 0.3, 0.36, 0, I, I)
+    for i, m in enumerate(M_BINS):
+        x = -1.16 + i * 0.58
+        B.box(x, 0, 0.5, 0.48, 0.03, 0.9, 0, m, m)
+        B.box(x, 0, 0.53, 0.51, 0.9, 0.97, 0, m, m)
+    return B.obj("recycling", C_ASSETS)
+
+
+def chess_table():
+    """Concrete table with four stools (plaza photo)."""
+    C = M_TABLE
+    B = Builder([C])
+    B.box(0, 0, 0.3, 0.3, 0, 0.7, 0, C, C)
+    B.box(0, 0, 0.9, 0.9, 0.7, 0.78, 0, C, C)
+    for sx, sy in ((0.8, 0), (-0.8, 0), (0, 0.8), (0, -0.8)):
+        cyl(B, sx, sy, 0.17, 0.17, 0, 0.45, 8, C)
+    return B.obj("chess_table", C_ASSETS)
+
+
+def sign_post():
+    """Blue post with four white direction plates (photo of the A12 courtyard)."""
+    B = Builder([M_IRON, M_PLATE])
+    B.box(0, 0, 0.1, 0.1, 0, 2.75, 0, M_IRON, M_IRON)
+    for row in range(4):
+        z0 = 2.48 - row * 0.27
+        side = 1 if row % 2 == 0 else -1
+        xa, xb = side * 0.06, side * 1.0
+        v0, v1 = 1 - (row + 1) / 4, 1 - row / 4
+        x_lo, x_hi = min(xa, xb), max(xa, xb)
+        for y, want in ((0.016, (0, 1, 0)), (-0.016, (0, -1, 0))):
+            # text reads left to right from either side
+            ua, ub = (1, 0) if y > 0 else (0, 1)
+            B.face([(x_lo, y, z0), (x_hi, y, z0), (x_hi, y, z0 + 0.22), (x_lo, y, z0 + 0.22)],
+                   [(ua, v0), (ub, v0), (ub, v1), (ua, v1)], M_PLATE, want=want)
+    return B.obj("sign_post", C_ASSETS)
 
 
 
@@ -428,6 +694,79 @@ def built_ground():
                [(0, 0), (1, 0), (1, 1), (0, 1)], M["paint"], want=(0, 0, 1))
     paint = B.obj("Lineas_cajones", C_GROUND)
     return walk, isl, paint
+
+
+def las_torres(mo):
+    """Las Torres (Google Maps photos): six concrete blades rising from a round pool,
+    each with its inner edge painted red, the tallest about 20 m (from its shadow)."""
+    B = Builder([M["torres"], M["torres_red"], M["water"]])
+    cx, cy, r = mo["x"], mo["y"], mo["r"]
+    seg = 32
+    for i in range(seg):
+        a0, a1 = 2 * math.pi * i / seg, 2 * math.pi * (i + 1) / seg
+        am = (a0 + a1) / 2
+        ring = lambda a, rr, z: (cx + math.cos(a) * rr, cy + math.sin(a) * rr, z)
+        for rr, sgn in ((r, 1), (r - 0.3, -1)):
+            B.face([ring(a0, rr, 0), ring(a1, rr, 0), ring(a1, rr, 0.45), ring(a0, rr, 0.45)],
+                   [(i / 4, 0), ((i + 1) / 4, 0), ((i + 1) / 4, 0.2), (i / 4, 0.2)], M["torres"],
+                   want=(math.cos(am) * sgn, math.sin(am) * sgn, 0))
+        B.face([ring(a0, r, 0.45), ring(a1, r, 0.45), ring(a1, r - 0.3, 0.45), ring(a0, r - 0.3, 0.45)],
+               [(0, 0), (1, 0), (1, 0.1), (0, 0.1)], M["torres"], want=(0, 0, 1))
+        B.face([(cx, cy, 0.3), ring(a0, r - 0.3, 0.3), ring(a1, r - 0.3, 0.3)],
+               [(0.5, 0.5), (0, 0), (1, 0)], M["water"], want=(0, 0, 1))
+    heights = [20.0, 17.0, 19.0, 16.0, 18.5, 17.5]
+    for k_, hh in enumerate(heights):
+        th = math.radians(15 + 60 * k_)
+        dx, dy, px_, py_ = math.cos(th), math.sin(th), -math.sin(th), math.cos(th)
+        W_ = lambda rad, side, z: (cx + dx * rad + px_ * side, cy + dy * rad + py_ * side, z)
+        r_in, r_out0, r_out1, hw = 0.75, 3.4, 1.9, 0.28
+        top_in, top_out = hh, hh - 1.6
+        for side in (hw, -hw):
+            B.face([W_(r_in, side, 0), W_(r_out0, side, 0), W_(r_out1, side, top_out), W_(r_in, side, top_in)],
+                   [(0, 0), (0.6, 0), (0.3, top_out / 4), (0, top_in / 4)], M["torres"],
+                   want=(px_ * side, py_ * side, 0))
+            # a red strip along the inner edge, a little proud of the face
+            sd = side * 1.03
+            B.face([W_(r_in, sd, 0), W_(r_in + 0.32, sd, 0), W_(r_in + 0.32, sd, top_in - 0.3), W_(r_in, sd, top_in)],
+                   [(0, 0), (1, 0), (1, 1), (0, 1)], M["torres_red"], want=(px_ * side, py_ * side, 0))
+        B.face([W_(r_out0, -hw, 0), W_(r_out0, hw, 0), W_(r_out1, hw, top_out), W_(r_out1, -hw, top_out)],
+               [(0, 0), (0.15, 0), (0.15, top_out / 4), (0, top_out / 4)], M["torres"], want=(dx, dy, 0.1))
+        B.face([W_(r_in, -hw, 0), W_(r_in, hw, 0), W_(r_in, hw, top_in), W_(r_in, -hw, top_in)],
+               [(0, 0), (1, 0), (1, 1), (0, 1)], M["torres_red"], want=(-dx, -dy, 0))
+        B.face([W_(r_in, -hw, top_in), W_(r_in, hw, top_in), W_(r_out1, hw, top_out), W_(r_out1, -hw, top_out)],
+               [(0, 0), (0.15, 0), (0.15, 0.3), (0, 0.3)], M["torres"], want=(0, 0, 1))
+    return B.obj("Las_Torres", C_GROUND)
+
+
+def plaza_details():
+    """Planters found in the photo (blue sides, yellow edge, soil) and the green
+    meeting-point squares painted on the plazas."""
+    B = Builder([M["planter"], M["curb_yellow"], M["soil"]])
+    for p in DET["planters"]:
+        c, sn = math.cos(p["h"]), math.sin(p["h"])
+        hw, hd, z0, z1 = p["w"] / 2, p["d"] / 2, p["z"], p["z"] + 0.5
+        C = lambda a, b_, g=0.0: (p["x"] + c * a * (hw - g) - sn * b_ * (hd - g), p["y"] + sn * a * (hw - g) + c * b_ * (hd - g))
+        corners = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
+        for i in range(4):
+            (a0, b0), (a1, b1) = corners[i], corners[(i + 1) % 4]
+            p0, p1 = C(a0, b0), C(a1, b1)
+            Lq = math.dist(p0, p1)
+            mx, my = (p0[0] + p1[0]) / 2 - p["x"], (p0[1] + p1[1]) / 2 - p["y"]
+            B.face([(*p0, z0), (*p1, z0), (*p1, z1), (*p0, z1)], [(0, 0), (Lq, 0), (Lq, 1), (0, 1)],
+                   M["planter"], want=(mx, my, 0))
+            q0, q1 = C(a0, b0, 0.15), C(a1, b1, 0.15)
+            B.face([(*p0, z1), (*p1, z1), (*q1, z1), (*q0, z1)], [(0, 0), (1, 0), (1, 0.1), (0, 0.1)],
+                   M["curb_yellow"], want=(0, 0, 1))
+        B.face([(*C(a, b_, 0.15), z1 - 0.08) for a, b_ in corners], [(0, 0), (1, 0), (1, 1), (0, 1)], M["soil"], want=(0, 0, 1))
+    planters = B.obj("Jardineras", C_GROUND)
+    B = Builder([M["mark"]])
+    for x, y, h, z in DET["marks"]:
+        c, sn = math.cos(h), math.sin(h)
+        pts = [(x + c * a * 1.2 - sn * b_ * 1.2, y + sn * a * 1.2 + c * b_ * 1.2, z + 0.012)
+               for a, b_ in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        B.face(pts, [(0, 0), (1, 0), (1, 1), (0, 1)], M["mark"], want=(0, 0, 1))
+    marks = B.obj("Puntos_de_reunion", C_GROUND)
+    return planters, marks
 
 
 # ------------------------------------------------------------------ cars (real size, front towards +X)
@@ -501,10 +840,13 @@ def car(name, L, W, H, belt, cabin, rear_drop, wheel_r, overhang):
 
 
 # ------------------------------------------------------------------ build
-campus_objs = [campus_building(b) for b in data["buildings"] if b["style"] == "campus"]
+A_BLOCKS = DET["blocks"]
+campus_objs = [a_block(b, A_BLOCKS[str(b["id"])]) if str(b["id"]) in A_BLOCKS else campus_building(b)
+               for b in data["buildings"] if b["style"] == "campus"]
 houses = context_houses([b for b in data["buildings"] if b["style"] == "house"])
 fence_obj = fence()
 ground_objs = built_ground()
+detail_objs = [las_torres(DET["monument"]), *plaza_details()] if DET["monument"] else list(plaza_details())
 assets = [
     tree("tree_conifer", "conifer", 0.3, 0.6, 0.4, 44, 1, cone=True),
     tree("tree_broad", "broad", 0.34, 0.6, 0.37, 40, 2),
@@ -513,6 +855,8 @@ assets = [
     car("car_sedan", 4.45, 1.76, 1.45, 0.9, (0.75, -1.05, 0.7, 0.55), 0.06, 0.31, 0.95),
     car("car_hatch", 3.95, 1.70, 1.50, 0.92, (0.55, -1.6, 0.65, 0.12), 0.0, 0.30, 0.8),
     car("car_suv", 4.60, 1.85, 1.72, 1.12, (0.85, -2.0, 0.55, 0.1), 0.0, 0.36, 0.9),
+    bench(), recycling(), chess_table(), sign_post(),
+    tree("shrub", "broad", 0.06, 0.45, 0.42, 18, 9),
 ]
 for i, a in enumerate(assets):  # line them up next to the campus for inspection
     a.location = (XMAX + 20 + i * 8, 0, 0)
@@ -555,5 +899,6 @@ def preview():
 
 n_trees = preview()
 print("ground pieces:", [(o.name, len(o.data.polygons)) for o in ground_objs])
+print("details:", [(o.name, len(o.data.polygons)) for o in detail_objs])
 print("campus buildings:", len(campus_objs), "| houses faces:", len(houses.data.polygons),
       "| fence faces:", len(fence_obj.data.polygons), "| preview trees:", n_trees)
